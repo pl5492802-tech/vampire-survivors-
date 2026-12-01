@@ -37,7 +37,7 @@ Golem de lama (divide o Brutamontes com o Lobisomem): 8 quadros da imagem 121490
 Mumia (divide o tipo Esqueleto): 8 quadros da imagem 121491.png (prep_mumia.py, y=1248; o atlas agora e 1024x1344; rode depois do prep_lama.py).
 
 Personagens (12): Vampiro, Arqueiro, Mago, Cavaleiro, Cacadora, Ceifador, Esqueleto, Medico da Peste, Barbaro, Necromante, Bruxa, Anjo.
-No menu, esquerda/direita troca o personagem de cada controle.
+Na tela JOGAR, a selecao mostra os 12 retratos originais do jogo em uma grade de 6x2. Use esquerda/direita para trocar de heroi e cima/baixo para pular entre as duas linhas; A confirma/entra e START inicia a partida.
 
 Controles: analogico esquerdo/direcional = mover | A = confirmar | START = pausar/comecar | BACK = sair
 
@@ -86,10 +86,10 @@ entidade propria no jogo e nao foi criada como obstaculo separado.
 
 
 MAPA MAD FOREST
-- mapa.raw: textura top-down 1672x941 em ARGB32.
+- mapa.raw: textura top-down 3344x1882 em ARGB32 (BGRA).
 - BACK (botao View/Back do controle): abre/fecha o mapa completo durante a partida.
 - A camera acompanha o jogador sobre o mapa ampliado.
-- O mapa e visual; colisao especifica de arvores/ruinas ainda nao foi implementada.
+- Colisao (colisao.h): paredes, arcos, pilares, arvores secas e fonte bloqueiam jogadores e inimigos de chao (morcego e fantasma voam). A borda da floresta limita o jogador. Os objetos ficam em coordenadas do preview 1100x619 do mapa.
 
 
 SISTEMA DE EVOLUCOES / FUSOES
@@ -107,3 +107,12 @@ Chicote + Coracao Vazio = Lagrima Sangrenta
 Passivos adicionais: Bracadeira, Feitico, Duplicador e Coroa.
 Observacao: sistema adaptado ao Survivors 360; nao foi compilado nem testado
 em hardware Xbox 360 nesta geracao.
+
+CORRECOES DE MONSTROS (spawn e visual)
+- Cada monstro agora guarda a propria aparencia (campo variant) ao nascer, em vez de usar o numero do slot. Isso evita sprites trocando/aparecendo fora de hora.
+- A aparencia respeita o minuto: Mumia so a partir de 17:00; Lobisomem so a partir de 12:00; Venus so a partir de 21:00 (antes disso, tipo grande = Mantichana/Lama).
+- Spawn continuo: alem da onda de cada minuto, nasce 1 monstro a cada ~70 frames no inicio, diminuindo para ~28 frames (cerca de 50 a 120 por minuto). Usa somente os tipos do minuto atual. Limite de 170 monstros vivos para o spawn continuo.
+- Ondas por minuto ~25% maiores.
+- Monstros grandes tambem reaparecem na borda se ficarem a mais de 1500 px; ziguezague leve para nao empilharem no mesmo ponto.
+- Anel de sprites da GPU de 4 para 16 blocos (1024 sprites): evita sprites piscando/sumindo quando ha muitos monstros na tela.
+- Para ajustar a dificuldade: intervalo em update_play (70 - minute*2, minimo 28) e o limite alive_n < 170.

@@ -46,8 +46,8 @@ enum {
 #define SPRITES_PATH "game:/sprites.raw"
 #define TITLE_PATH "game:/title.raw"
 #define MAP_PATH "game:/mapa.raw"
-#define MAP_W 1672
-#define MAP_H 941
+#define MAP_W 3344
+#define MAP_H 1882
 #define MAP_WORLD_W 5000.0f
 #define MAP_WORLD_H 2816.0f
 #define NUM_HEROES 12
@@ -70,7 +70,7 @@ typedef enum { ST_MENU, ST_ONLINE, ST_TITLE, ST_PLAY, ST_LEVELUP, ST_PAUSE, ST_O
 typedef struct {
     float x, y;
     int hp, maxhp;
-    uint8_t type, flash, orb_cd, alive;
+    uint8_t type, flash, orb_cd, alive, variant;
 } Enemy;
 
 typedef struct {
@@ -259,6 +259,8 @@ static float fsqrt(float v)
     return x;
 }
 
+#include "colisao.h"
+
 static float cos_t(int a)
 {
     return (float)COS_TABLE[a & 127] / 1000.0f;
@@ -376,7 +378,7 @@ enum {
     SPR_PORT = 128,
     SPR_PORT_Y = 512,
     SPR_BLOCK = 64,
-    SPR_RING_BLOCKS = 4,
+    SPR_RING_BLOCKS = 16,
     SPR_FLOATS = 16,
     SPR_BYTES = SPR_FLOATS * 4,
     SPR_RING_BYTES = SPR_BLOCK * SPR_RING_BLOCKS * SPR_BYTES,
@@ -899,8 +901,8 @@ static void update_camera(void)
         n++;
     }
     if (n > 0) {
-        cam_x = sx / (float)n;
-        cam_y = sy / (float)n;
+        cam_x = col_cam_x(sx / (float)n, (float)W / 2.0f);
+        cam_y = col_cam_y(sy / (float)n, (float)H / 2.0f);
     }
 }
 
@@ -1058,6 +1060,33 @@ static void damage_enemy(int i, int dmg)
         kill_enemy(i);
 }
 
+// Aparencia do monstro, escolhida UMA vez ao nascer e conforme o minuto,
+// para ele nao trocar de sprite e nao aparecer antes da hora.
+// tipo 0: 0 Zumbi, 1 Vampiro | tipo 2: 0 Esqueleto, 1 Mumia
+// tipo 4: 0 Mantichana, 1 Venus, 2 Lama, 3 Lobisomem
+static uint8_t pick_variant(int type, int minute)
+{
+    if (type == 0)
+        return (uint8_t)rnd(2);
+    if (type == 2) {
+        if (minute < 17)
+            return 0;
+        if (minute < 22)
+            return (uint8_t)(rnd(100) < 50);
+        return (uint8_t)(rnd(100) < 70);
+    }
+    if (type == 4) {
+        if (minute < 12)
+            return rnd(2) ? 0 : 2;
+        if (minute < 21) {
+            const int r = rnd(3);
+            return r == 0 ? 2 : (r == 1 ? 3 : 0);
+        }
+        return rnd(100) < 70 ? 1 : (rnd(2) ? 2 : 0);
+    }
+    return 0;
+}
+
 static void spawn_enemy(int type)
 {
     for (int i = 0; i < MAX_ENEMIES; i++) {
@@ -1076,6 +1105,7 @@ static void spawn_enemy(int type)
             hp = hp * (100 + 35 * (np - 1)) / 100;
         e->alive = 1;
         e->type = (uint8_t)type;
+        e->variant = pick_variant(type, minute);
         e->x = cam_x + cos_t(a) * r;
         e->y = cam_y + sin_t(a) * r;
         e->hp = hp;
@@ -1383,7 +1413,7 @@ static void update_enemies(void)
         float dx = Pl[t].x - e->x;
         float dy = Pl[t].y - e->y;
         const float dist2 = dx * dx + dy * dy;
-        if (dist2 > 1500.0f * 1500.0f && e->type < 4) {
+        if (dist2 > 1500.0f * 1500.0f && e->type < 5) {
             // Longe demais: reaparece na borda da tela.
             const int a = rnd(128);
             e->x = cam_x + cos_t(a) * spawn_radius;
@@ -1394,6 +1424,16 @@ static void update_enemies(void)
         const float sp = d->speed * (0.9f + (float)(i & 7) * 0.02f);
         e->x += dx * sp;
         e->y += dy * sp;
+        // Ziguezague leve e diferente para cada monstro: evita que todos
+        // fiquem empilhados no mesmo ponto (parecia que sumiam/apareciam).
+        if (dist2 > 90.0f * 90.0f && e->type < 5) {
+            const float w = cos_t(frames * 2 + i * 23) * sp * 0.45f;
+            e->x += -dy * w;
+            e->y += dx * w;
+        }
+        // Inimigos de chao (zumbi, esqueleto, grande) batem nas paredes/arvores; morcego e fantasma voam.
+        if (e->type == 0 || e->type == 2 || e->type == 4)
+            col_objects(&e->x, &e->y, d->radius * 0.6f);
         // Dano de contato em qualquer jogador encostado.
         const float rr = d->radius + 12.0f;
         for (int k = 0; k < MAX_PLAYERS; k++) {
@@ -1587,6 +1627,8 @@ static void update_play(const Pad *pads)
         if (mx != 0.0f || my != 0.0f) {
             p->x += mx * speed;
             p->y += my * speed;
+            col_objects(&p->x, &p->y, 14.0f);
+            col_bounds(&p->x, &p->y, 14.0f);
             p->fx = mx;
             p->fy = my;
             normalize(&p->fx, &p->fy);
@@ -1671,6 +1713,7 @@ static void update_play(const Pad *pads)
             const int extra = np > 1 ? (np - 1) * 2 : 0;
             for (int t = 0; t < 5; t++) {
                 int amount = mad_forest_waves[minute][t];
+                amount += (amount + 3) / 4; // ~25% mais monstros por onda
                 if (amount > 0 && t != 4) amount += extra;
                 for (int k = 0; k < amount; k++) spawn_enemy(t);
             }
@@ -1723,6 +1766,40 @@ static void update_play(const Pad *pads)
         if (minute == 29 && frames == 29 * 3600 + 30 * 60) {
             // Reforco da grande invasao de morcegos aos 29:30.
             for (int k = 0; k < 18 + np * 4; k++) spawn_enemy(1);
+        }
+    }
+    // Spawn continuo: entre as ondas de cada minuto sempre chega um monstro de
+    // vez em quando, SOMENTE dos tipos que pertencem ao minuto atual.
+    // Moderado (intervalo longo e limite de monstros vivos) para nao ficar roubado.
+    if (!boss_spawned && minute <= 29) {
+        if (--spawn_timer <= 0) {
+            int interval = 70 - minute * 2;
+            if (interval < 28) interval = 28;
+            interval = interval * 10 / (10 + 4 * (np > 0 ? np - 1 : 0));
+            spawn_timer = interval;
+            int alive_n = 0;
+            for (int i = 0; i < MAX_ENEMIES; i++) alive_n += enemies[i].alive;
+            if (alive_n < 170) {
+                int pick = 1;
+                if (minute <= 21) {
+                    int total = 0;
+                    for (int t = 0; t < 5; t++) total += mad_forest_waves[minute][t];
+                    if (total > 0) {
+                        int r = rnd(total);
+                        for (int t = 0; t < 5; t++) {
+                            if (r < mad_forest_waves[minute][t]) { pick = t; break; }
+                            r -= mad_forest_waves[minute][t];
+                        }
+                    }
+                } else {
+                    static const uint8_t late[8][3] = {
+                        {4, 2, 2}, {4, 2, 4}, {4, 2, 4}, {4, 4, 4},
+                        {4, 4, 4}, {2, 4, 3}, {1, 1, 1}, {1, 1, 1},
+                    };
+                    pick = late[minute - 22][rnd(3)];
+                }
+                spawn_enemy(pick);
+            }
         }
     }
     if (!boss_spawned && frames >= BOSS_TIME) {
@@ -1858,6 +1935,10 @@ static void step(const Pad *pads)
                 hero_pick[i] = (hero_pick[i] + 1) % NUM_HEROES;
             if (pads[i].pressed & BTN_LEFT)
                 hero_pick[i] = (hero_pick[i] + NUM_HEROES - 1) % NUM_HEROES;
+            if (pads[i].pressed & BTN_DOWN)
+                hero_pick[i] = (hero_pick[i] + 6) % NUM_HEROES;
+            if (pads[i].pressed & BTN_UP)
+                hero_pick[i] = (hero_pick[i] + NUM_HEROES - 6) % NUM_HEROES;
             if (pads[i].pressed & BTN_CONFIRM)
                 joined[i] = true;
             if ((pads[i].pressed & BTN_B) && i > 0)
@@ -2054,7 +2135,7 @@ static void draw_world(void)
         const EnemyDef *d = &ENEMY_DEFS[e->type];
         if (e->type == 1 && spr.ready)
             spr_bat(e->x + cx, e->y + cy, frames / 3 + i, e->flash > 0 ? 0xFFFFA0A0 : 0xFFFFFFFF);
-        else if (e->type == 2 && spr.ready && (i & 1) == 1) {
+        else if (e->type == 2 && spr.ready && e->variant == 1) {
             const int t = nearest_player(e->x, e->y);
             spr_mummy(e->x + cx, e->y + cy, frames / 5 + i, t >= 0 && Pl[t].x < e->x,
                       e->flash > 0 ? 0xFFFFA0A0 : 0xFFFFFFFF);
@@ -2062,7 +2143,7 @@ static void draw_world(void)
             const int t = nearest_player(e->x, e->y);
             spr_skeleton(e->x + cx, e->y + cy, frames / 5 + i, t >= 0 && Pl[t].x < e->x,
                          e->flash > 0 ? 0xFFFFA0A0 : 0xFFFFFFFF);
-        } else if (e->type == 0 && spr.ready && (i & 1) == 0) {
+        } else if (e->type == 0 && spr.ready && e->variant == 0) {
             const int t = nearest_player(e->x, e->y);
             spr_zombie(e->x + cx, e->y + cy, frames / 5 + i, t >= 0 && Pl[t].x < e->x,
                        e->flash > 0 ? 0xFFFFA0A0 : 0xFFFFFFFF);
@@ -2074,19 +2155,19 @@ static void draw_world(void)
             const int t = nearest_player(e->x, e->y);
             spr_ghost(e->x + cx, e->y + cy, frames / 6 + i, t >= 0 && Pl[t].x < e->x,
                       e->flash > 0 ? 0xFFFFA0A0 : 0xFFFFFFFF);
-        } else if (e->type == 4 && spr.ready && (i % 5) == 0) {
+        } else if (e->type == 4 && spr.ready && e->variant == 0) {
             const int t = nearest_player(e->x, e->y);
             spr_mantichana(e->x + cx, e->y + cy, frames / 5 + i, t >= 0 && Pl[t].x < e->x,
                            e->flash > 0 ? 0xFFFFA0A0 : 0xFFFFFFFF);
-        } else if (e->type == 4 && spr.ready && (i % 5) == 1) {
+        } else if (e->type == 4 && spr.ready && e->variant == 1) {
             const int t = nearest_player(e->x, e->y);
             spr_venus(e->x + cx, e->y + cy, frames / 5 + i, t >= 0 && Pl[t].x < e->x,
                       e->flash > 0 ? 0xFFFFA0A0 : 0xFFFFFFFF);
-        } else if (e->type == 4 && spr.ready && (i % 5) == 2) {
+        } else if (e->type == 4 && spr.ready && e->variant == 2) {
             const int t = nearest_player(e->x, e->y);
             spr_mud(e->x + cx, e->y + cy, frames / 5 + i, t >= 0 && Pl[t].x < e->x,
                     e->flash > 0 ? 0xFFFFA0A0 : 0xFFFFFFFF);
-        } else if (e->type == 4 && spr.ready && (i % 5) == 3) {
+        } else if (e->type == 4 && spr.ready && e->variant == 3) {
             const int t = nearest_player(e->x, e->y);
             spr_werewolf(e->x + cx, e->y + cy, frames / 5 + i, t >= 0 && Pl[t].x < e->x,
                          e->flash > 0 ? 0xFFFFA0A0 : 0xFFFFFFFF);
@@ -2330,56 +2411,60 @@ static void draw_levelup(void)
 
 static void render_title(void)
 {
+    // Selecao em grade com os 12 retratos originais do atlas do jogo.
     char buf[120];
-    tx_center(70, 7, 0xFFFFD23F, "SURVIVORS 360");
-    tx_center(215, 3, 0xFFFFFFFF, "Sobreviva por 30 minutos");
-    if (spr.ready) {
-        // Um quadro por controle: retrato e nome do personagem (esquerda/direita troca).
+    const float sx = (float)W / 1280.0f;
+    const float sy = (float)H / 720.0f;
+    draw_dim(0xD0000000u);
+    spr_rect(28.0f*sx, 18.0f*sy, 1224.0f*sx, 684.0f*sy, 0xFF8A4A16u);
+    spr_rect(33.0f*sx, 23.0f*sy, 1214.0f*sx, 674.0f*sy, 0xFFFFD45Au);
+    spr_rect(40.0f*sx, 30.0f*sy, 1200.0f*sx, 660.0f*sy, 0xFF10152Fu);
+
+    tx_center(62, 6, 0xFFFFD23F, "ESCOLHA SEU PERSONAGEM");
+    tx_center(112, 2, 0xFFFFFFFFu, "12 herois disponiveis  |  Use o direcional para escolher");
+
+    for (int hero = 0; hero < NUM_HEROES; hero++) {
+        const int col = hero % 6;
+        const int row = hero / 6;
+        const float x = (52.0f + (float)col * 198.0f) * sx;
+        const float y = (145.0f + (float)row * 228.0f) * sy;
+        const float cw = 184.0f * sx;
+        const float ch = 210.0f * sy;
+        uint32_t border = 0xFF39415Fu;
+        uint32_t fill = 0xFF202744u;
+        int owner = -1;
         for (int i = 0; i < MAX_PLAYERS; i++) {
-            const int cx = (int)W / 2 + (int)((float)(i - 1) * 310.0f - 155.0f);
-            const int hero = hero_pick[i];
-            if (joined[i]) {
-                spr_portrait((float)(cx - 64), 290.0f, hero, 128.0f, 0xFFFFFFFF);
-                tx_center_at(cx, 424, 2, PLAYER_COLOR[i], PLAYER_TAG[i]);
-                snprintf(buf, sizeof buf, "%s", HERO_NAME[hero]);
-                tx_center_at(cx, 464, 2, 0xFFFFFFFF, buf);
-                tx_center_at(cx, 504, 2, 0xFF7FF0FF, "PRONTO");
-            } else if (pad_on[i]) {
-                spr_portrait((float)(cx - 64), 290.0f, hero, 128.0f, 0x60FFFFFF);
-                tx_center_at(cx, 424, 2, 0xFFA0A0B8, PLAYER_TAG[i]);
-                snprintf(buf, sizeof buf, "%s", HERO_NAME[hero]);
-                tx_center_at(cx, 464, 2, 0xFF8A8AA0, buf);
-                tx_center_at(cx, 504, 2, 0xFFA0A0B8, "A: entrar");
-            } else {
-                tx_center_at(cx, 424, 2, 0xFF505068, PLAYER_TAG[i]);
-                tx_center_at(cx, 464, 2, 0xFF505068, "sem controle");
+            if (pad_on[i] && hero_pick[i] == hero) {
+                owner = i;
+                border = PLAYER_COLOR[i];
+                fill = joined[i] ? 0xFF35466Bu : 0xFF293452u;
+                break;
             }
         }
-        if ((frames / 30) % 2 == 0)
-            tx_center(552, 3, 0xFF7FF0FF, "Pressione START");
-        tx_center(610, 2, 0xFFA0A0B8, "Esquerda/direita: personagem   A: entrar   B: sair da fila");
-        tx_center(650, 2, 0xFFA0A0B8, "As armas atacam sozinhas. Colete gemas e suba de nível.");
-        tx_center(690, 2, 0xFFA0A0B8, "Analógico: mover   START: pausar   BACK: mapa   Frango revive aliados");
-        return;
-    }
-    for (int i = 0; i < MAX_PLAYERS; i++) {
-        const int y = 330 + i * 40;
-        if (joined[i]) {
-            snprintf(buf, sizeof buf, "%s  PRONTO", PLAYER_TAG[i]);
-            tx_center(y, 2, PLAYER_COLOR[i], buf);
-        } else if (pad_on[i]) {
-            snprintf(buf, sizeof buf, "%s  aperte A para entrar", PLAYER_TAG[i]);
-            tx_center(y, 2, 0xFFA0A0B8, buf);
+        spr_rect(x, y, cw, ch, border);
+        spr_rect(x + 3.0f*sx, y + 3.0f*sy, cw - 6.0f*sx, ch - 6.0f*sy, fill);
+        spr_rect(x + 8.0f*sx, y + 8.0f*sy, cw - 16.0f*sx, 3.0f*sy,
+                 owner >= 0 ? PLAYER_COLOR[owner] : 0xFF596486u);
+
+        // Retrato oficial do personagem no sprites.raw, sem imagens externas.
+        spr_portrait(x + (cw - 104.0f*sx) / 2.0f, y + 24.0f*sy,
+                     hero, 104.0f*sx, 0xFFFFFFFFu);
+
+        snprintf(buf, sizeof buf, "%s", HERO_NAME[hero]);
+        tx_center_at((int)(x + cw/2.0f), (int)(y + 150.0f*sy), 2,
+                     owner >= 0 ? 0xFFFFFFFFu : 0xFFD0D5E8u, buf);
+        if (owner >= 0) {
+            snprintf(buf, sizeof buf, "%s%s", PLAYER_TAG[owner], joined[owner] ? "  PRONTO" : "  ESCOLHENDO");
+            tx_center_at((int)(x + cw/2.0f), (int)(y + 181.0f*sy), 1,
+                         PLAYER_COLOR[owner], buf);
         } else {
-            snprintf(buf, sizeof buf, "%s  sem controle", PLAYER_TAG[i]);
-            tx_center(y, 2, 0xFF505068, buf);
+            tx_center_at((int)(x + cw/2.0f), (int)(y + 181.0f*sy), 1,
+                         0xFF7E89A8u, "DISPONIVEL");
         }
     }
-    if ((frames / 30) % 2 == 0)
-        tx_center(510, 3, 0xFF7FF0FF, "Pressione START");
-    tx_center(590, 2, 0xFFA0A0B8, "Analógico esquerdo: mover   A: entrar   B: sair da fila");
-    tx_center(630, 2, 0xFFA0A0B8, "As armas atacam sozinhas. Colete gemas e suba de nível.");
-    tx_center(670, 2, 0xFFA0A0B8, "START: pausar   BACK: mapa   Frango revive aliados");
+
+    tx_center(612, 2, 0xFFFFD65Au, "J1: direcional escolhe  |  A: confirmar  |  START: iniciar");
+    tx_center(646, 2, 0xFFAAB4D0u, "Outros controles: A para entrar  |  B para sair  |  B no J1 para voltar");
 }
 
 static void draw_menu_button(float x, float y, float w, float h, const char *label, bool selected)
