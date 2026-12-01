@@ -1,5 +1,5 @@
 // Survivors 360: jogo no estilo Vampire Survivors para Xbox 360 (xsdk).
-// Inimigos, gemas e tiros sao glifos coloridos (xsdk_text_draw); os herois sao sprites de textura (game:/sprites.raw).
+// Inimigos, gemas e tiros sao glifos coloridos (xsdk_text_draw); os herois, vampiros, morcegos, esqueletos, fantasmas, lobisomens, zumbis, golens de lama e mumias sao sprites de textura (game:/sprites.raw).
 // Coop local de 1 a 4 jogadores (um por controle). Musica de fundo tocada de game:/music.raw.
 // Controles: analogico esquerdo ou direcional move, A confirma/entra, START pausa/comeca, BACK sai.
 
@@ -339,12 +339,12 @@ static void draw_dim(uint32_t alpha_argb)
 }
 
 // ---------------------------------------------------------------- sprites
-// Atlas de 1024x768 (game:/sprites.raw, 0xAARRGGBB big-endian): 12 herois x 6 quadros de 80x80 (12 por linha, de y=0)
+// Atlas de 1024x1424 (game:/sprites.raw, 0xAARRGGBB big-endian): 12 herois x 6 quadros de 80x80 (12 por linha, de y=0)
 // e, a partir de y=512, 12 retratos de 128x128 (8 por linha). Sem o arquivo, os herois voltam a ser glifos.
 
 enum {
     SPR_AW = 1024,
-    SPR_AH = 768,
+    SPR_AH = 1584,
     SPR_CELL = 80,
     SPR_FRAMES = 6,
     SPR_PORT = 128,
@@ -586,6 +586,94 @@ static void spr_hero(float sx, float sy, int hero, int frame, bool flip, uint32_
     const int cy = (k / 12) * SPR_CELL;
     const float size = 78.0f;
     spr_draw(cx, cy, SPR_CELL, SPR_CELL, sx - size / 2.0f, sy - 40.0f, size, size, flip, argb);
+}
+
+// Morcego gigante: 8 quadros de 80x80 no atlas, a partir de (0, 640).
+static void spr_bat(float sx, float sy, int frame, uint32_t argb)
+{
+    const int k = frame % 8;
+    const float size = 76.0f;
+    spr_draw(k * 80, 640, 80, 80, sx - size / 2.0f, sy - size / 2.0f, size, size, false, argb);
+}
+
+// Esqueleto: 8 quadros de 80x80 no atlas, a partir de y=768 (desenhado virado para a direita).
+static void spr_skeleton(float sx, float sy, int frame, bool flip, uint32_t argb)
+{
+    const int k = frame % 8;
+    const float size = 64.0f;
+    spr_draw(k * 80, 768, 80, 80, sx - size / 2.0f, sy - size * 0.65f, size, size, flip, argb);
+}
+
+// Fantasma: 8 quadros de 80x80 no atlas, a partir de y=848 (desenhado virado para a direita).
+static void spr_ghost(float sx, float sy, int frame, bool flip, uint32_t argb)
+{
+    const int k = frame % 8;
+    const float size = 72.0f;
+    spr_draw(k * 80, 848, 80, 80, sx - size / 2.0f, sy - size / 2.0f, size, size, flip, argb);
+}
+
+// Vampiro (inimigo comum, no lugar do Zumbi): 8 quadros de 80x80 no atlas, a partir de y=928 (virado para a direita).
+static void spr_vampire(float sx, float sy, int frame, bool flip, uint32_t argb)
+{
+    const int k = frame % 8;
+    const float size = 64.0f;
+    spr_draw(k * 80, 928, 80, 80, sx - size / 2.0f, sy - size * 0.65f, size, size, flip, argb);
+}
+
+// Lobisomem (Brutamontes): 8 quadros de 80x80 no atlas, a partir de y=1008 (virado para a direita).
+static void spr_werewolf(float sx, float sy, int frame, bool flip, uint32_t argb)
+{
+    const int k = frame % 8;
+    const float size = 104.0f;
+    spr_draw(k * 80, 1008, 80, 80, sx - size / 2.0f, sy - size * 0.65f, size, size, flip, argb);
+}
+
+// Zumbi: 8 quadros de 80x80 no atlas, a partir de y=1088 (virado para a direita).
+static void spr_zombie(float sx, float sy, int frame, bool flip, uint32_t argb)
+{
+    const int k = frame % 8;
+    const float size = 64.0f;
+    spr_draw(k * 80, 1088, 80, 80, sx - size / 2.0f, sy - size * 0.65f, size, size, flip, argb);
+}
+
+// Golem de lama (Brutamontes, alterna com o lobisomem): 8 quadros de 80x80 no atlas, a partir de y=1168 (virado para a direita).
+static void spr_mud(float sx, float sy, int frame, bool flip, uint32_t argb)
+{
+    const int k = frame % 8;
+    const float size = 104.0f;
+    spr_draw(k * 80, 1168, 80, 80, sx - size / 2.0f, sy - size * 0.65f, size, size, flip, argb);
+}
+
+// Mumia (inimigo do tipo Esqueleto, alterna com ele): 8 quadros de 80x80 no atlas, a partir de y=1248 (virado para a direita).
+static void spr_mummy(float sx, float sy, int frame, bool flip, uint32_t argb)
+{
+    const int k = frame % 8;
+    const float size = 68.0f;
+    spr_draw(k * 80, 1248, 80, 80, sx - size / 2.0f, sy - size * 0.65f, size, size, flip, argb);
+}
+
+// Mantichana: 8 quadros de 80x80 no atlas, a partir de y=1344.
+static void spr_mantichana(float sx, float sy, int frame, bool flip, uint32_t argb)
+{
+    const int k = frame % 8;
+    const float size = 112.0f;
+    spr_draw(k * 80, 1344, 80, 80, sx - size / 2.0f, sy - size * 0.65f, size, size, flip, argb);
+}
+
+// Venus (planta carnivora gigante): 8 quadros de 80x80 no atlas, a partir de y=1424.
+static void spr_venus(float sx, float sy, int frame, bool flip, uint32_t argb)
+{
+    const int k = frame % 8;
+    const float size = 112.0f;
+    spr_draw(k * 80, 1424, 80, 80, sx - size / 2.0f, sy - size * 0.65f, size, size, flip, argb);
+}
+
+// Ceifador (Morte Vermelha): 8 quadros de 80x80 no atlas, a partir de y=1504.
+static void spr_reaper(float sx, float sy, int frame, bool flip, uint32_t argb)
+{
+    const int k = frame % 8;
+    const float size = 112.0f;
+    spr_draw(k * 80, 1504, 80, 80, sx - size / 2.0f, sy - size * 0.65f, size, size, flip, argb);
 }
 
 static void spr_portrait(float x, float y, int hero, float size, uint32_t argb)
@@ -1364,24 +1452,99 @@ static void update_play(const Pad *pads)
             update_weapons(&Pl[i]);
     update_shots();
 
-    // Surgimento de inimigos
+    // Cronograma roteirizado da Mad Forest. A tabela registra a ordem
+    // solicitada para 00:00-21:00: zumbi, morcego, esqueleto, fantasma e
+    // inimigo grande/elite (tipo 4, usado para mudman/lobisomem/mumia/chefes).
+    // Cada linha contem quantidades por minuto nessa mesma ordem.
+    static const uint8_t mad_forest_waves[22][5] = {
+        {0, 8, 0, 0, 0},   // 00:00 morcegos
+        {5, 4, 0, 0, 0},   // 01:00 zumbis e morcegos
+        {0, 14, 0, 0, 0},  // 02:00 enxame de morcegos
+        {0, 5, 7, 0, 1},   // 03:00 esqueletos, morcegos e chefe morcego
+        {0, 0, 7, 5, 0},   // 04:00 esqueletos e fantasmas
+        {0, 0, 0, 0, 9},   // 05:00 homens de lama e Mantichana
+        {6, 8, 0, 0, 5},   // 06:00 zumbis, lama e morcegos
+        {0, 12, 0, 0, 5},  // 07:00 morcegos, lama e invasao
+        {5, 8, 0, 0, 1},   // 08:00 zumbis e chefe morcego gigante
+        {5, 8, 0, 0, 0},   // 09:00 morcegos e zumbis
+        {0, 0, 0, 0, 10},  // 10:00 homens de lama e Mantichana
+        {0, 0, 16, 0, 0},  // 11:00 muitos esqueletos
+        {0, 0, 5, 7, 5},   // 12:00 lobisomens, fantasmas e esqueletos
+        {0, 0, 0, 14, 5},  // 13:00 invasao de fantasmas e lobisomens
+        {0, 10, 0, 0, 7},  // 14:00 morcegos gigantes e lobisomens
+        {0, 8, 0, 0, 12},  // 15:00 lobisomens, morcegos, lama e chefe
+        {0, 0, 0, 0, 10},  // 16:00 Mantichana e lama
+        {0, 0, 0, 0, 10},  // 17:00 primeiras mumias gigantes
+        {0, 0, 0, 0, 12},  // 18:00 mumias e lama
+        {0, 0, 0, 0, 15},  // 19:00 mais mumias e lama
+        {8, 8, 0, 0, 15},  // 20:00 mumias, lama, morcegos e chefe
+        {0, 0, 0, 0, 18},  // 21:00 invasao de plantas e chefe Venus
+    };
     const int minute = frames / 3600;
     const int np = count_active();
-    if (--spawn_timer <= 0) {
-        int interval = 34 - minute;
-        if (interval < 7)
-            interval = 7;
-        spawn_timer = interval;
-        const int n = (1 + minute / 3) + (np > 1 ? (np - 1) * (1 + minute / 6) : 0);
-        for (int k = 0; k < n; k++)
-            spawn_enemy(pick_type(minute));
-    }
-    if (minute >= 2 && frames % 5400 == 0) {
-        const int n = (1 + minute / 6) * (np > 2 ? 2 : 1);
-        for (int k = 0; k < n; k++)
-            spawn_enemy(4);
+    if (minute <= 21) {
+        if (frames % 3600 == 0) {
+            const int extra = np > 1 ? (np - 1) * 2 : 0;
+            for (int t = 0; t < 5; t++) {
+                int amount = mad_forest_waves[minute][t];
+                if (amount > 0 && t != 4) amount += extra;
+                for (int k = 0; k < amount; k++) spawn_enemy(t);
+            }
+        }
+    } else if (minute <= 29) {
+        // Ondas finais roteirizadas da Mad Forest, conforme a sequencia pedida.
+        // Tipo 4 alterna os sprites de inimigos grandes (Mantichana, Venus,
+        // lama e lobisomem); tipo 2 alterna esqueletos e mumias.
+        if (frames % 3600 == 0) {
+            switch (minute) {
+            case 22: // Plantas e mumias gigantes
+                for (int k = 0; k < 10 + np * 2; k++) spawn_enemy(4);
+                for (int k = 0; k < 10 + np * 2; k++) spawn_enemy(2);
+                break;
+            case 23: // Muitas plantas e mumias gigantes
+                for (int k = 0; k < 18 + np * 3; k++) spawn_enemy(4);
+                for (int k = 0; k < 16 + np * 2; k++) spawn_enemy(2);
+                break;
+            case 24: // Plantas, mumias e chefe Venus
+                for (int k = 0; k < 14 + np * 2; k++) spawn_enemy(4);
+                for (int k = 0; k < 12 + np * 2; k++) spawn_enemy(2);
+                // Reforco de elite para representar a Venus chefe.
+                for (int k = 0; k < 5; k++) spawn_enemy(4);
+                break;
+            case 25: // Venus, chefe gigante azul e parede de plantas
+                for (int k = 0; k < 22 + np * 3; k++) spawn_enemy(4);
+                break;
+            case 26: // Venus e parede de plantas
+                for (int k = 0; k < 20 + np * 3; k++) spawn_enemy(4);
+                break;
+            case 27: // Mumias, homens de lama e invasao de fantasmas
+                for (int k = 0; k < 8 + np * 2; k++) spawn_enemy(2);
+                for (int k = 0; k < 8 + np * 2; k++) spawn_enemy(4);
+                for (int k = 0; k < 8 + np * 2; k++) spawn_enemy(3);
+                break;
+            case 28: // Morcegos gigantes e morcegos comuns
+                for (int k = 0; k < 18 + np * 3; k++) spawn_enemy(1);
+                break;
+            case 29: // Muitos morcegos e grande invasao
+                for (int k = 0; k < 26 + np * 4; k++) spawn_enemy(1);
+                break;
+            default:
+                break;
+            }
+        }
+        if (minute == 27 && frames == 27 * 3600 + 30 * 60) {
+            // Segunda leva da invasao de fantasmas aos 27:30.
+            for (int k = 0; k < 12 + np * 3; k++) spawn_enemy(3);
+        }
+        if (minute == 29 && frames == 29 * 3600 + 30 * 60) {
+            // Reforco da grande invasao de morcegos aos 29:30.
+            for (int k = 0; k < 18 + np * 4; k++) spawn_enemy(1);
+        }
     }
     if (!boss_spawned && frames >= BOSS_TIME) {
+        // 30:00: limpa a tela e entra a Morte Vermelha.
+        for (int i = 0; i < MAX_ENEMIES; i++)
+            enemies[i].alive = 0;
         boss_spawned = true;
         spawn_enemy(5);
     }
@@ -1696,7 +1859,54 @@ static void draw_world(void)
         if (!e->alive)
             continue;
         const EnemyDef *d = &ENEMY_DEFS[e->type];
-        glyph_at(e->x + cx, e->y + cy, d->scale, e->flash > 0 ? 0xFFFFFFFF : d->color, d->glyph);
+        if (e->type == 1 && spr.ready)
+            spr_bat(e->x + cx, e->y + cy, frames / 3 + i, e->flash > 0 ? 0xFFFFA0A0 : 0xFFFFFFFF);
+        else if (e->type == 2 && spr.ready && (i & 1) == 1) {
+            const int t = nearest_player(e->x, e->y);
+            spr_mummy(e->x + cx, e->y + cy, frames / 5 + i, t >= 0 && Pl[t].x < e->x,
+                      e->flash > 0 ? 0xFFFFA0A0 : 0xFFFFFFFF);
+        } else if (e->type == 2 && spr.ready) {
+            const int t = nearest_player(e->x, e->y);
+            spr_skeleton(e->x + cx, e->y + cy, frames / 5 + i, t >= 0 && Pl[t].x < e->x,
+                         e->flash > 0 ? 0xFFFFA0A0 : 0xFFFFFFFF);
+        } else if (e->type == 0 && spr.ready && (i & 1) == 0) {
+            const int t = nearest_player(e->x, e->y);
+            spr_zombie(e->x + cx, e->y + cy, frames / 5 + i, t >= 0 && Pl[t].x < e->x,
+                       e->flash > 0 ? 0xFFFFA0A0 : 0xFFFFFFFF);
+        } else if (e->type == 0 && spr.ready) {
+            const int t = nearest_player(e->x, e->y);
+            spr_vampire(e->x + cx, e->y + cy, frames / 5 + i, t >= 0 && Pl[t].x < e->x,
+                        e->flash > 0 ? 0xFFFFA0A0 : 0xFFFFFFFF);
+        } else if (e->type == 3 && spr.ready) {
+            const int t = nearest_player(e->x, e->y);
+            spr_ghost(e->x + cx, e->y + cy, frames / 6 + i, t >= 0 && Pl[t].x < e->x,
+                      e->flash > 0 ? 0xFFFFA0A0 : 0xFFFFFFFF);
+        } else if (e->type == 4 && spr.ready && (i % 5) == 0) {
+            const int t = nearest_player(e->x, e->y);
+            spr_mantichana(e->x + cx, e->y + cy, frames / 5 + i, t >= 0 && Pl[t].x < e->x,
+                           e->flash > 0 ? 0xFFFFA0A0 : 0xFFFFFFFF);
+        } else if (e->type == 4 && spr.ready && (i % 5) == 1) {
+            const int t = nearest_player(e->x, e->y);
+            spr_venus(e->x + cx, e->y + cy, frames / 5 + i, t >= 0 && Pl[t].x < e->x,
+                      e->flash > 0 ? 0xFFFFA0A0 : 0xFFFFFFFF);
+        } else if (e->type == 4 && spr.ready && (i % 5) == 2) {
+            const int t = nearest_player(e->x, e->y);
+            spr_mud(e->x + cx, e->y + cy, frames / 5 + i, t >= 0 && Pl[t].x < e->x,
+                    e->flash > 0 ? 0xFFFFA0A0 : 0xFFFFFFFF);
+        } else if (e->type == 4 && spr.ready && (i % 5) == 3) {
+            const int t = nearest_player(e->x, e->y);
+            spr_werewolf(e->x + cx, e->y + cy, frames / 5 + i, t >= 0 && Pl[t].x < e->x,
+                         e->flash > 0 ? 0xFFFFA0A0 : 0xFFFFFFFF);
+        } else if (e->type == 5 && spr.ready) {
+            const int t = nearest_player(e->x, e->y);
+            spr_reaper(e->x + cx, e->y + cy, frames / 5 + i, t >= 0 && Pl[t].x < e->x,
+                       e->flash > 0 ? 0xFFFFA0A0 : 0xFFFFFFFF);
+        } else if (e->type == 4 && spr.ready) {
+            const int t = nearest_player(e->x, e->y);
+            spr_werewolf(e->x + cx, e->y + cy, frames / 5 + i, t >= 0 && Pl[t].x < e->x,
+                         e->flash > 0 ? 0xFFFFA0A0 : 0xFFFFFFFF);
+        } else
+            glyph_at(e->x + cx, e->y + cy, d->scale, e->flash > 0 ? 0xFFFFFFFF : d->color, d->glyph);
         if (e->type == 5) {
             const int cells = 20;
             const int filled = e->hp * cells / e->maxhp;

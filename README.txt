@@ -1,9 +1,40 @@
 SURVIVORS 360 - estilo Vampire Survivors para Xbox 360 (xsdk)
 
-Subir no GitHub: main.c, sprite_shaders.h, sprite.vert, sprite.frag, sprites.raw, title.raw, CMakeLists.txt, music.mp3 e .github/workflows/build.yml.
-O Actions gera default.xex, music.raw (a musica convertida do music.mp3) e sprites.raw.
-Copie os TRES arquivos para a MESMA pasta no console (lidos de game:/music.raw e game:/sprites.raw e game:/title.raw).
-Sem o music.raw o jogo roda sem musica; sem o sprites.raw os herois voltam a ser glifos.
+PUBLICAR NO GITHUB
+1. Extraia a pasta survivors360 deste ZIP.
+2. Crie um repositorio no GitHub.
+3. Envie TODO o conteudo da pasta survivors360 para a raiz do repositorio, incluindo a pasta oculta .github/workflows.
+4. Abra a aba Actions. O workflow "Gerar XEX" compila o projeto quando houver push ou ao executar manualmente.
+5. Quando terminar, abra a execucao do workflow e baixe o artefato "Survivors-360".
+
+O workflow gera default.xex e copia sprites.raw e title.raw. Se music.mp3 existir na raiz do repositorio, tambem gera music.raw; sem music.mp3 a compilacao continua sem musica.
+Para executar no console, coloque default.xex, sprites.raw, title.raw e, se gerado, music.raw no local esperado pelo carregador.
+
+ARQUIVOS PRINCIPAIS
+- main.c, rede.c, rede.h: codigo do jogo e rede.
+- sprites.raw e title.raw: atlas de sprites e tela inicial ja preparados.
+- atlas_preview.png: visualizacao do atlas.
+- *.png e prep_*.py: artes e scripts de preparacao dos sprites incluidos.
+- .github/workflows/build.yml: compilacao automatica pelo GitHub Actions.
+
+IMPORTANTE SOBRE O ESTADO
+Este pacote contem o codigo-fonte e os recursos integrados ate a sequencia Mad Forest de 00:00 a 30:00. O workflow de compilacao esta configurado, mas este pacote ainda nao foi compilado nem testado em hardware Xbox 360.
+
+Inimigos: o Morcego usa 12 quadros animados da imagem 121482.png (prep_morcego.py cola eles no sprites.raw, area x512 y640). Sem o sprites.raw volta a ser glifo.
+
+Esqueleto: 8 quadros da imagem 121484.png (prep_esqueleto.py cola no sprites.raw; o atlas agora e 1024x1024, esqueleto em y=768).
+
+Fantasma: 8 quadros da imagem 121481.png (prep_fantasma.py cola no sprites.raw, y=848; rode depois do prep_esqueleto.py).
+
+Vampiro (inimigo comum no lugar do Zumbi): 8 quadros da imagem 121483.png (prep_vampiro.py, y=928; rode depois do prep_esqueleto.py).
+
+Lobisomem (Brutamontes, o inimigo grande): 8 quadros da imagem 121487.png (prep_lobisomem.py, y=1008; o atlas cresce para 1024x1120; rode depois dos outros prep_*.py).
+
+Zumbi (inimigo comum, divide o tipo 0 com o Vampiro): 8 quadros da imagem 121489.png (prep_zumbi.py, y=1088; o atlas agora e 1024x1184; rode depois do prep_lobisomem.py).
+
+Golem de lama (divide o Brutamontes com o Lobisomem): 8 quadros da imagem 121490.png (prep_lama.py, y=1168; o atlas agora e 1024x1280; rode depois do prep_zumbi.py).
+
+Mumia (divide o tipo Esqueleto): 8 quadros da imagem 121491.png (prep_mumia.py, y=1248; o atlas agora e 1024x1344; rode depois do prep_lama.py).
 
 Personagens (12): Vampiro, Arqueiro, Mago, Cavaleiro, Cacadora, Ceifador, Esqueleto, Medico da Peste, Barbaro, Necromante, Bruxa, Anjo.
 No menu, esquerda/direita troca o personagem de cada controle.
@@ -24,3 +55,31 @@ ONLINE (internet):
 - Para entrar, selecione os seis digitos com esquerda/direita e altere com cima/baixo; A conecta.
 - Transporte MQTT: broker.hivemq.com:1883. Nao exige IP ou porta manual.
 - Esta integracao conecta os consoles na sala. A sincronizacao de todas as acoes durante a partida ainda precisa ser ligada ao loop de jogo; multiplayer completo ainda nao foi validado.
+
+Mantichana: 8 quadros de 80x80 da imagem mantichana.png (prep_mantichana.py, y=1344). O atlas passa a 1024x1424; rode prep_mantichana.py depois de prep_mumia.py. A Mantichana entra como uma terceira aparencia do inimigo grande (tipo 4), junto com Lobisomem e Golem de lama.
+
+Venus (planta carnivora gigante): 8 quadros de 80x80 da imagem venus.png (prep_venus.py, y=1424). O atlas passa a 1024x1504; rode prep_venus.py depois de prep_mantichana.py. A Venus entra como quarta aparencia do inimigo grande (tipo 4), junto com Mantichana, Golem de lama e Lobisomem.
+
+Ceifador (Morte Vermelha): 8 quadros de 80x80 da imagem reaper.png (prep_reaper.py, y=1504). O atlas passa a 1024x1584; rode prep_reaper.py depois de prep_venus.py. O Ceifador entra como quinta aparencia do inimigo grande (tipo 4), junto com Venus, Mantichana, Golem de lama e Lobisomem.
+
+Ondas finais da Mad Forest implementadas no codigo:
+- 21:00: invasao de plantas e Venus (inimigos grandes usando o conjunto de sprites Venus).
+- 22:00: plantas e mumias gigantes.
+- 23:00: muitas plantas e mumias gigantes.
+- 24:00: plantas, mumias e reforco de elite representando a chefe Venus.
+- 25:00: Venus, chefe gigante azul e parede de plantas (onda reforcada de Venus).
+- 26:00: Venus e parede de plantas.
+- 27:00: mumias, homens de lama e fantasmas; reforco de fantasmas aos 27:30.
+- 28:00: morcegos gigantes e comuns (onda de morcegos).
+- 29:00: grande enxame de morcegos; reforco aos 29:30.
+- 30:00: os inimigos ativos sao removidos e surge o chefe Morte Vermelha.
+As ondas finais substituem o spawn aleatorio normal de 21:00 ate 30:00.
+
+Cronograma de ondas da Mad Forest (00:00-21:00): implementado em main.c.
+A cada minuto, a tabela mad_forest_waves cria os grupos na ordem zumbi,
+morcego, esqueleto, fantasma e inimigo grande/elite. O tipo grande (4) e a
+representacao atual do projeto para homens de lama, lobisomens, mumias e chefes;
+portanto esses nomes ainda compartilham a mesma classe visual/comportamental.
+A parede de plantas e descrita no cronograma original, mas nao possui uma
+entidade propria no jogo e nao foi criada como obstaculo separado.
+21:00-29:59 seguem as ondas finais roteirizadas; aos 30:00 surge a Morte Vermelha.

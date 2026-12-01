@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Gera sprites.raw (atlas 1024x768, 0xAARRGGBB big-endian) a partir da imagem com os 12 personagens.
+# Gera sprites.raw (atlas 1024x768 ou 1024x1024, 0xAARRGGBB big-endian) a partir da imagem com os 12 personagens.
 import sys
 import numpy as np
 from PIL import Image
