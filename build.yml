@@ -1,0 +1,34 @@
+name: Gerar XEX
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: debian:13
+    steps:
+      - name: Instalar pacotes
+        run: apt-get update && apt-get install -y build-essential bison flex texinfo libgmp-dev libmpfr-dev libmpc-dev curl ca-certificates xz-utils patch python3 cmake ninja-build git ffmpeg
+      - uses: actions/checkout@v4
+      - name: Baixar o xsdk
+        run: git clone https://github.com/xenosworks/xsdk.git /opt/xsdk && git -C /opt/xsdk checkout 9e6de98f6b5d737bce0fecd2864edae94bdd2637
+      - uses: actions/cache@v4
+        id: tc
+        with:
+          path: /opt/xsdk-gcc
+          key: xsdk-gcc-9e6de98f6b5d737bce0fecd2864edae94bdd2637
+      - name: Compilar o compilador (so na primeira vez)
+        if: steps.tc.outputs.cache-hit != 'true'
+        run: PREFIX=/opt/xsdk-gcc WORK=/tmp/work bash /opt/xsdk/tools/toolchain/build.sh
+      - name: Compilar o xsdk
+        run: make -C /opt/xsdk -j$(nproc) TOOLCHAIN=/opt/xsdk-gcc/bin/powerpc-xsdk-elf- build/libxsdk.a
+      - name: Compilar o jogo
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE=/opt/xsdk/cmake/xsdk.cmake -DXSDK_TOOLCHAIN=/opt/xsdk-gcc -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+      - name: Converter a musica (mp3 para PCM do Xbox 360)
+        run: ffmpeg -y -loglevel error -i music.mp3 -vn -f s16be -acodec pcm_s16be -ar 48000 -ac 2 build/music.raw
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Survivors-360
+          path: |
+            build/default.xex
+            build/music.raw
