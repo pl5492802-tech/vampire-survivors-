@@ -1,5 +1,5 @@
 // Survivors 360: jogo no estilo Vampire Survivors para Xbox 360 (xsdk).
-// Tudo e desenhado com o texto do xsdk (xsdk_text_draw): cada inimigo, gema e tiro e um glifo colorido.
+// Inimigos, gemas e tiros sao glifos coloridos (xsdk_text_draw); os herois sao sprites de textura (game:/sprites.raw).
 // Coop local de 1 a 4 jogadores (um por controle). Musica de fundo tocada de game:/music.raw.
 // Controles: analogico esquerdo ou direcional move, A confirma/entra, START pausa/comeca, BACK sai.
 
@@ -14,9 +14,14 @@
 #include "xsdk/kernel.h"
 #include "xsdk/log.h"
 #include "xsdk/present.h"
+#include "xsdk/shader.h"
 #include "xsdk/splash.h"
 #include "xsdk/text.h"
+#include "xsdk/texture.h"
 #include "xsdk/thread.h"
+
+#include "sprite_shaders.h"
+#include "rede.h"
 
 enum {
     SPLASH_MS = 1500,
@@ -37,6 +42,9 @@ enum {
 #define MAX_PLAYERS 4
 #define MUSIC_PATH "game:/music.raw"
 #define MUSIC_VOLUME 0.45f
+#define SPRITES_PATH "game:/sprites.raw"
+#define TITLE_PATH "game:/title.raw"
+#define NUM_HEROES 12
 
 #define MAX_ENEMIES 320
 #define MAX_GEMS 220
@@ -51,7 +59,7 @@ enum {
 #define G_FULL "\xE2\x96\x88"
 #define G_SHADE "\xE2\x96\x91"
 
-typedef enum { ST_TITLE, ST_PLAY, ST_LEVELUP, ST_PAUSE, ST_OVER, ST_WIN } State;
+typedef enum { ST_MENU, ST_ONLINE, ST_TITLE, ST_PLAY, ST_LEVELUP, ST_PAUSE, ST_OVER, ST_WIN } State;
 
 typedef struct {
     float x, y;
@@ -89,7 +97,7 @@ typedef struct {
 } EnemyDef;
 
 static const EnemyDef ENEMY_DEFS[] = {
-    { "\xE2\x97\x8F", 2, 0xFF6BCB4E, 6, 0.85f, 6, 1, 12.0f },      // 0 Zumbi
+    { "\xE2\x97\x8F", 2, 0xFFD8C9A0, 6, 0.85f, 6, 1, 12.0f },      // 0 Zumbi
     { "\xE2\x96\xB2", 2, 0xFFD94FD9, 3, 1.80f, 4, 1, 10.0f },      // 1 Morcego
     { "\xE2\x96\xA0", 2, 0xFFEDEDED, 16, 1.10f, 8, 2, 12.0f },     // 2 Esqueleto
     { "\xE2\x97\x86", 3, 0xFF6FE3FF, 32, 1.30f, 10, 3, 15.0f },    // 3 Fantasma
@@ -130,7 +138,16 @@ static const int16_t COS_TABLE[128] = {
 
 static uint32_t W = 1280;
 static uint32_t H = 720;
-static State state = ST_TITLE;
+static State state = ST_MENU;
+static bool want_quit;
+static int menu_sel;
+static int menu_msg;
+static int online_sel;
+static int online_msg;
+static int online_page;
+static uint32_t online_code;
+static int online_digits[6] = {1, 0, 0, 0, 0, 0};
+static int online_digit_pos;
 
 static Enemy enemies[MAX_ENEMIES];
 static Shot shots[MAX_SHOTS];
@@ -147,6 +164,8 @@ typedef struct {
     float orbit;
     int pending;
     uint8_t active;
+    uint8_t hero, face_left;
+    int anim;
 } Player;
 
 typedef struct {
@@ -163,8 +182,12 @@ static bool pad_on[MAX_PLAYERS];
 static int kills;
 static float cam_x, cam_y;
 static int lu_player;
+static int hero_pick[MAX_PLAYERS] = { 0, 1, 2, 3 };
 
-static const uint32_t PLAYER_COLOR[MAX_PLAYERS] = { 0xFFFFD23F, 0xFF4FC3FF, 0xFF6BE86B, 0xFFFF6BD6 };
+static const char *const HERO_NAME[NUM_HEROES] = { "Vampiro", "Arqueiro", "Mago", "Cavaleiro", "Caçadora", "Ceifador",
+                                                   "Esqueleto", "Médico da Peste", "Bárbaro", "Necromante", "Bruxa", "Anjo" };
+
+static const uint32_t PLAYER_COLOR[MAX_PLAYERS] = { 0xFFE8283C, 0xFF4FC3FF, 0xFFFFA030, 0xFFFF6BD6 };
 static const char *const PLAYER_TAG[MAX_PLAYERS] = { "J1", "J2", "J3", "J4" };
 
 static int frames;
@@ -260,6 +283,12 @@ static void tx_right(int y, int scale, uint32_t col, const char *s)
     tx((int)W - w - 10, y, scale, col, s);
 }
 
+// Texto centrado na coluna x.
+static void tx_center_at(int x, int y, int scale, uint32_t col, const char *s)
+{
+    tx(x - text_cells(s) * 10 * scale / 2, y, scale, col, s);
+}
+
 // Um glifo centrado no ponto (sx, sy) da tela.
 static void glyph_at(float sx, float sy, int scale, uint32_t col, const char *g)
 {
@@ -307,6 +336,262 @@ static void draw_dim(uint32_t alpha_argb)
     buf[n] = 0;
     for (int y = 0; y < (int)H; y += 160)
         tx(0, y, 8, alpha_argb, buf);
+}
+
+// ---------------------------------------------------------------- sprites
+// Atlas de 1024x768 (game:/sprites.raw, 0xAARRGGBB big-endian): 12 herois x 6 quadros de 80x80 (12 por linha, de y=0)
+// e, a partir de y=512, 12 retratos de 128x128 (8 por linha). Sem o arquivo, os herois voltam a ser glifos.
+
+enum {
+    SPR_AW = 1024,
+    SPR_AH = 768,
+    SPR_CELL = 80,
+    SPR_FRAMES = 6,
+    SPR_PORT = 128,
+    SPR_PORT_Y = 512,
+    SPR_BLOCK = 64,
+    SPR_RING_BLOCKS = 4,
+    SPR_FLOATS = 16,
+    SPR_BYTES = SPR_FLOATS * 4,
+    SPR_RING_BYTES = SPR_BLOCK * SPR_RING_BLOCKS * SPR_BYTES,
+    SPR_WAIT_MS = 1000,
+};
+
+static const uint32_t spr_quad_indices[6] = { 0, 1, 2, 2, 1, 3 };
+static const XsdkVertexElement spr_layout[] = {
+    { .usage = XSDK_USAGE_POSITION, .format = XSDK_VERTEX_FLOAT2, .offset_bytes = 0 },
+    { .usage = XSDK_USAGE_TEXCOORD, .format = XSDK_VERTEX_FLOAT2, .offset_bytes = 8 },
+};
+
+static struct {
+    bool ready;
+    XsdkTexture tex;
+    XsdkSamplerState sampler;
+    XsdkShader vs, ps;
+    volatile uint32_t *ring;
+    uint32_t ring_address;
+    XsdkRepeatedIndices indices;
+    XsdkBlendState blend;
+    XsdkDepthStencilState depth;
+    XsdkRasterState raster;
+    uint32_t block, used;
+    uint32_t fences[SPR_RING_BLOCKS];
+} spr;
+
+static uint32_t f2u(float f)
+{
+    union {
+        float f;
+        uint32_t u;
+    } c = { f };
+    return c.u;
+}
+
+static bool sprites_open(void)
+{
+    FILE *f = fopen(SPRITES_PATH, "rb");
+    if (!f) {
+        xsdk_log_write("survivors: sem " SPRITES_PATH ", herois em glifos");
+        return false;
+    }
+    uint32_t *data = (uint32_t *)malloc((size_t)SPR_AW * SPR_AH * 4u);
+    if (!data) {
+        fclose(f);
+        xsdk_log_write("survivors: sem memoria para os sprites");
+        return false;
+    }
+    const size_t want = (size_t)SPR_AW * SPR_AH;
+    const size_t got = fread(data, 4u, want, f);
+    fclose(f);
+    for (int yy = 750; yy < 760; yy++)
+        for (int xx = 1010; xx < 1020; xx++)
+            data[(size_t)yy * SPR_AW + (size_t)xx] = 0xFFFFFFFFu;
+    if (got != want) {
+        xsdk_log_write("survivors: sprites.raw incompleto (%u de %u)", (unsigned)got, (unsigned)want);
+        free(data);
+        return false;
+    }
+
+    NTSTATUS st = xsdk_texture_create(&spr.tex, XSDK_FORMAT_A8R8G8B8, SPR_AW, SPR_AH, 1, true);
+    if (!NT_SUCCESS(st)) {
+        xsdk_log_write("survivors: textura dos sprites falhou: 0x%08X", (unsigned)st);
+        free(data);
+        return false;
+    }
+    xsdk_texture_upload(&spr.tex, 0, data, SPR_AW * 4u);
+    free(data);
+    xsdk_gpu_invalidate(spr.tex.address, spr.tex.size_bytes);
+    const XsdkSampler smp = { .mag_filter = XSDK_FILTER_LINEAR,
+                              .min_filter = XSDK_FILTER_LINEAR,
+                              .mip_filter = XSDK_FILTER_POINT,
+                              .address_u = XSDK_ADDRESS_CLAMP,
+                              .address_v = XSDK_ADDRESS_CLAMP,
+                              .address_w = XSDK_ADDRESS_CLAMP };
+    xsdk_texture_sampler_state(&spr.sampler, &smp);
+
+    st = xsdk_shader_load(&spr.vs, sprite_vert.container, sprite_vert.container_bytes);
+    if (NT_SUCCESS(st))
+        st = xsdk_shader_load(&spr.ps, sprite_frag.container, sprite_frag.container_bytes);
+    if (NT_SUCCESS(st))
+        st = xsdk_shader_set_vertex_layout(&spr.vs, spr_layout, sizeof spr_layout / sizeof spr_layout[0],
+                                           (const uint32_t[]){ SPR_BYTES / 4u });
+    if (!NT_SUCCESS(st)) {
+        xsdk_log_write("survivors: shaders dos sprites falharam: 0x%08X", (unsigned)st);
+        return false;
+    }
+
+    const uint32_t index_bytes = xsdk_gpu_repeated_index_bytes(spr_quad_indices, 6, SPR_BLOCK);
+    spr.ring = xsdk_gpu_alloc(SPR_RING_BYTES + index_bytes);
+    if (!spr.ring) {
+        xsdk_log_write("survivors: sem memoria de GPU para os sprites");
+        return false;
+    }
+    spr.ring_address = xsdk_gpu_address(spr.ring);
+    xsdk_gpu_repeat_indices(&spr.indices, spr.ring + SPR_RING_BYTES / 4u, spr_quad_indices, 6, SPR_BLOCK);
+    xsdk_gpu_invalidate(spr.indices.address, index_bytes);
+
+    const XsdkBlend blend = { .color_source = XSDK_BLEND_SRC_ALPHA,
+                              .color_dest = XSDK_BLEND_ONE_MINUS_SRC_ALPHA,
+                              .color_op = XSDK_BLEND_OP_ADD,
+                              .alpha_source = XSDK_BLEND_ONE,
+                              .alpha_dest = XSDK_BLEND_ONE_MINUS_SRC_ALPHA,
+                              .alpha_op = XSDK_BLEND_OP_ADD,
+                              .write_mask = XSDK_WRITE_ALL };
+    xsdk_gpu_blend_state(&spr.blend, &blend);
+    xsdk_gpu_depth_stencil_state(&spr.depth, &(const XsdkDepthStencil){ .depth_test = false });
+    xsdk_gpu_raster_state(&spr.raster, &(const XsdkRaster){ .cull = XSDK_CULL_NONE });
+    spr.ready = true;
+    xsdk_log_write("survivors: sprites carregados");
+    return true;
+}
+
+static void sprites_close(void)
+{
+    if (!spr.ring && !spr.tex.texels)
+        return;
+    (void)xsdk_gpu_wait(xsdk_gpu_fence(), SPR_WAIT_MS);
+    spr.ready = false;
+    if (spr.ring)
+        xsdk_gpu_free(spr.ring);
+    spr.ring = NULL;
+    xsdk_shader_free(&spr.ps);
+    xsdk_shader_free(&spr.vs);
+    if (spr.tex.texels)
+        xsdk_texture_free(&spr.tex);
+}
+
+// Desenha o retangulo (sx, sy, sw, sh) do atlas em (dx, dy) com tamanho dw x dh; flip espelha; argb multiplica a cor.
+static void spr_draw_in(const XsdkTexture *tex, int aw, int ah, int sx, int sy, int sw, int sh, float dx, float dy,
+                        float dw, float dh, bool flip, uint32_t argb)
+{
+    if (!spr.ready)
+        return;
+    if (spr.used == SPR_BLOCK) {
+        spr.fences[spr.block] = xsdk_gpu_fence();
+        spr.block = (spr.block + 1u) % SPR_RING_BLOCKS;
+        spr.used = 0;
+        (void)xsdk_gpu_wait(spr.fences[spr.block], SPR_WAIT_MS);
+    }
+    const float u0 = (float)sx / (float)aw;
+    const float u1 = (float)(sx + sw) / (float)aw;
+    const float v0 = (float)sy / (float)ah;
+    const float v1 = (float)(sy + sh) / (float)ah;
+    const float ul = flip ? u1 : u0;
+    const float ur = flip ? u0 : u1;
+    const float l = dx - 0.5f, t = dy - 0.5f, r = l + dw, b = t + dh;
+    const uint32_t off = (spr.block * SPR_BLOCK + spr.used) * SPR_FLOATS;
+    volatile uint32_t *q = spr.ring + off;
+    q[0] = f2u(l);  q[1] = f2u(t);  q[2] = f2u(ul); q[3] = f2u(v0);
+    q[4] = f2u(r);  q[5] = f2u(t);  q[6] = f2u(ur); q[7] = f2u(v0);
+    q[8] = f2u(l);  q[9] = f2u(b);  q[10] = f2u(ul); q[11] = f2u(v1);
+    q[12] = f2u(r); q[13] = f2u(b); q[14] = f2u(ur); q[15] = f2u(v1);
+    const uint32_t address = spr.ring_address + off * 4u;
+    spr.used++;
+
+    const float to_clip[4] = { 2.0f / (float)W, -2.0f / (float)H, -1.0f, 1.0f };
+    const float color[4] = { (float)((argb >> 16) & 0xFF) / 255.0f, (float)((argb >> 8) & 0xFF) / 255.0f,
+                             (float)(argb & 0xFF) / 255.0f, (float)((argb >> 24) & 0xFF) / 255.0f };
+    xsdk_gpu_set_shaders(&spr.vs, &spr.ps);
+    xsdk_built_shader_set_literals(&sprite_vert);
+    xsdk_built_shader_set_literals(&sprite_frag);
+    xsdk_gpu_set_vertex_constants(SPRITE_VERT_PUSH, to_clip, SPRITE_VERT_PUSH_REGISTERS);
+    xsdk_gpu_set_pixel_constants(SPRITE_FRAG_PUSH, color, SPRITE_FRAG_PUSH_REGISTERS);
+    xsdk_gpu_set_texture(SPRITE_FRAG_SAMPLER_0_0, tex, &spr.sampler);
+    xsdk_gpu_set_blend(&spr.blend);
+    xsdk_gpu_set_depth_stencil(&spr.depth);
+    xsdk_gpu_set_raster(&spr.raster);
+    xsdk_gpu_invalidate(address, SPR_BYTES);
+    xsdk_gpu_set_vertices(0, address, SPR_BYTES);
+    xsdk_gpu_draw_indexed(XSDK_PRIMITIVE_TRIANGLE_LIST, spr.indices.address, 6, false);
+}
+
+static void spr_draw(int sx, int sy, int sw, int sh, float dx, float dy, float dw, float dh, bool flip, uint32_t argb)
+{
+    spr_draw_in(&spr.tex, SPR_AW, SPR_AH, sx, sy, sw, sh, dx, dy, dw, dh, flip, argb);
+}
+
+// Retangulo liso: um bloco branco 8x8 reservado no canto do atlas.
+static void spr_rect(float x, float y, float w, float h, uint32_t argb)
+{
+    spr_draw(1012, 752, 1, 1, x, y, w, h, false, argb);
+}
+
+enum { TITLE_W = 1280, TITLE_H = 736 };
+static struct {
+    bool ready;
+    XsdkTexture tex;
+} ttl;
+
+static void title_open(void)
+{
+    if (!spr.ready)
+        return;
+    FILE *f = fopen(TITLE_PATH, "rb");
+    if (!f) {
+        xsdk_log_write("survivors: sem " TITLE_PATH ", sem tela de menu");
+        return;
+    }
+    const size_t want = (size_t)TITLE_W * TITLE_H;
+    uint32_t *data = (uint32_t *)malloc(want * 4u);
+    if (!data) {
+        fclose(f);
+        return;
+    }
+    const size_t got = fread(data, 4u, want, f);
+    fclose(f);
+    if (got != want || !NT_SUCCESS(xsdk_texture_create(&ttl.tex, XSDK_FORMAT_A8R8G8B8, TITLE_W, TITLE_H, 1, true))) {
+        xsdk_log_write("survivors: title.raw invalido ou sem memoria");
+        free(data);
+        return;
+    }
+    xsdk_texture_upload(&ttl.tex, 0, data, TITLE_W * 4u);
+    free(data);
+    xsdk_gpu_invalidate(ttl.tex.address, ttl.tex.size_bytes);
+    ttl.ready = true;
+    xsdk_log_write("survivors: tela de menu carregada");
+}
+
+static void title_close(void)
+{
+    if (ttl.tex.texels)
+        xsdk_texture_free(&ttl.tex);
+    ttl.ready = false;
+}
+
+// O heroi em pe no ponto (sx, sy); quadro 0 parado, 0 a 5 andando.
+static void spr_hero(float sx, float sy, int hero, int frame, bool flip, uint32_t argb)
+{
+    const int k = hero * SPR_FRAMES + frame;
+    const int cx = (k % 12) * SPR_CELL;
+    const int cy = (k / 12) * SPR_CELL;
+    const float size = 78.0f;
+    spr_draw(cx, cy, SPR_CELL, SPR_CELL, sx - size / 2.0f, sy - 40.0f, size, size, flip, argb);
+}
+
+static void spr_portrait(float x, float y, int hero, float size, uint32_t argb)
+{
+    spr_draw((hero % 8) * SPR_PORT, SPR_PORT_Y + (hero / 8) * SPR_PORT, SPR_PORT, SPR_PORT, x, y, size, size, false,
+             argb);
 }
 
 // ---------------------------------------------------------------- musica
@@ -539,7 +824,10 @@ static void reset_game(void)
         joined[0] = true;
     for (int i = 0; i < MAX_PLAYERS; i++)
         if (joined[i])
+        {
             new_player(&Pl[i], ((float)i - 1.5f) * 40.0f, 0.0f);
+            Pl[i].hero = (uint8_t)hero_pick[i];
+        }
     kills = 0;
     frames = 0;
     spawn_timer = 30;
@@ -1030,6 +1318,13 @@ static void update_play(const Pad *pads)
             p->fx = mx;
             p->fy = my;
             normalize(&p->fx, &p->fy);
+            if (p->fx > 0.2f)
+                p->face_left = 0;
+            else if (p->fx < -0.2f)
+                p->face_left = 1;
+            p->anim++;
+        } else {
+            p->anim = 0;
         }
         if (p->iframes > 0)
             p->iframes--;
@@ -1150,15 +1445,80 @@ static bool any_pressed(const Pad *pads, uint32_t mask)
 static void step(const Pad *pads)
 {
     switch (state) {
+    case ST_MENU:
+        if (menu_msg > 0)
+            menu_msg--;
+        if (any_pressed(pads, BTN_UP))
+            menu_sel = (menu_sel + 4) % 5;
+        if (any_pressed(pads, BTN_DOWN))
+            menu_sel = (menu_sel + 1) % 5;
+        if (any_pressed(pads, BTN_CONFIRM) || any_pressed(pads, BTN_START)) {
+            if (menu_sel == 0)
+                state = ST_TITLE;
+            else if (menu_sel == 1) {
+                online_sel = 0;
+                online_msg = 0;
+                online_page = 0;
+                state = ST_ONLINE;
+            } else if (menu_sel == 4)
+                want_quit = true;
+            else
+                menu_msg = 150;
+        }
+        frames++;
+        break;
+    case ST_ONLINE: {
+        rede_atualizar();
+        if (online_msg > 0) online_msg--;
+        if (online_page == 0) {
+            if (any_pressed(pads, BTN_UP)) online_sel = (online_sel + 2) % 3;
+            if (any_pressed(pads, BTN_DOWN)) online_sel = (online_sel + 1) % 3;
+            if (any_pressed(pads, BTN_B)) { state = ST_MENU; menu_sel = 1; }
+            else if (any_pressed(pads, BTN_CONFIRM) || any_pressed(pads, BTN_START)) {
+                if (online_sel == 0) { online_digit_pos = 0; online_page = 2; }
+                else if (online_sel == 1) {
+                    online_code = rede_codigo_novo();
+                    if (rede_sala_criar(online_code)) online_page = 1;
+                    else online_msg = 240;
+                } else { state = ST_MENU; menu_sel = 1; }
+            }
+        } else if (online_page == 2) {
+            if (any_pressed(pads, BTN_LEFT)) online_digit_pos = (online_digit_pos + 5) % 6;
+            if (any_pressed(pads, BTN_RIGHT)) online_digit_pos = (online_digit_pos + 1) % 6;
+            if (any_pressed(pads, BTN_UP)) online_digits[online_digit_pos] = (online_digits[online_digit_pos] + 1) % 10;
+            if (any_pressed(pads, BTN_DOWN)) online_digits[online_digit_pos] = (online_digits[online_digit_pos] + 9) % 10;
+            if (any_pressed(pads, BTN_B)) online_page = 0;
+            if (any_pressed(pads, BTN_CONFIRM) || any_pressed(pads, BTN_START)) {
+                uint32_t code = 0;
+                for (int i = 0; i < 6; i++) code = code * 10u + (uint32_t)online_digits[i];
+                if (rede_sala_entrar(code)) { online_code = code; online_page = 1; }
+                else online_msg = 240;
+            }
+        } else {
+            if (rede_estado() == R_JOGANDO) online_page = 3;
+            if (rede_estado() == R_ERRO) online_msg = 240;
+            if (any_pressed(pads, BTN_B)) { rede_cancelar(); online_page = 0; }
+        }
+        frames++;
+        break;
+    }
     case ST_TITLE: {
         bool start = false;
         for (int i = 0; i < MAX_PLAYERS; i++) {
             if (!pads[i].connected)
                 continue;
+            if (pads[i].pressed & BTN_RIGHT)
+                hero_pick[i] = (hero_pick[i] + 1) % NUM_HEROES;
+            if (pads[i].pressed & BTN_LEFT)
+                hero_pick[i] = (hero_pick[i] + NUM_HEROES - 1) % NUM_HEROES;
             if (pads[i].pressed & BTN_CONFIRM)
                 joined[i] = true;
             if ((pads[i].pressed & BTN_B) && i > 0)
                 joined[i] = false;
+            if ((pads[i].pressed & BTN_B) && i == 0 && ttl.ready) {
+                state = ST_MENU;
+                return;
+            }
             if (pads[i].pressed & BTN_START) {
                 joined[i] = true;
                 start = true;
@@ -1190,6 +1550,7 @@ static void step(const Pad *pads)
                 continue;
             joined[i] = true;
             new_player(&Pl[i], cam_x + (float)(i * 12 - 18), cam_y);
+            Pl[i].hero = (uint8_t)hero_pick[i];
         }
         update_play(pads);
         break;
@@ -1233,7 +1594,7 @@ static void step(const Pad *pads)
             reset_game();
             state = ST_PLAY;
         } else if (any_pressed(pads, BTN_START)) {
-            state = ST_TITLE;
+            state = ttl.ready ? ST_MENU : ST_TITLE;
         }
         break;
     }
@@ -1255,13 +1616,22 @@ static void clip_cells(char *s, int max_cells)
     }
 }
 
+static void draw_hero(float sx, float sy, uint32_t cape)
+{
+    glyph_at(sx, sy + 8.0f, 4, cape, "\xE2\x96\xB2");        // capa
+    glyph_at(sx, sy - 12.0f, 2, 0xFFF3DCC8, "\xE2\x97\x8F"); // rosto palido
+    glyph_at(sx, sy - 1.0f, 1, 0xFFFFFFFF, "\xE2\x96\xBC");  // gola
+    glyph_at(sx - 5.0f, sy - 12.0f, 1, 0xFFFF2020, ".");        // olhos
+    glyph_at(sx + 5.0f, sy - 12.0f, 1, 0xFFFF2020, ".");
+}
+
 static void draw_world(void)
 {
     const float cx = (float)W / 2.0f - cam_x;
     const float cy = (float)H / 2.0f - cam_y;
     const bool coop = count_active() > 1;
 
-    // Chao: pontinhos que rolam com a camera.
+    // Chao: grama com tufos e pedrinhas, que rolam com a camera.
     const int tile = 96;
     int gx0 = (int)((cam_x - (float)W / 2.0f) / (float)tile) - 1;
     int gy0 = (int)((cam_y - (float)H / 2.0f) / (float)tile) - 1;
@@ -1271,16 +1641,27 @@ static void draw_world(void)
         gy0 -= 1;
     const int nx = (int)W / tile + 3;
     const int ny = (int)H / tile + 3;
+    static const char *const TUFT[4] = { "v", "w", "'", "\"" };
     for (int j = 0; j < ny; j++) {
         for (int i = 0; i < nx; i++) {
             const int gx = gx0 + i;
             const int gy = gy0 + j;
             const uint32_t h = ((uint32_t)gx * 73856093u) ^ ((uint32_t)gy * 19349663u);
-            const uint32_t k = (h >> 4) & 7u;
-            if (k >= 6u)
-                continue;
-            glyph_at((float)(gx * tile) + cx + (float)((h >> 8) & 31u), (float)(gy * tile) + cy + (float)((h >> 13) & 31u),
-                1, 0xFF2E2E44, k < 4u ? "." : ",");
+            const uint32_t a = h * 2654435761u;
+            const uint32_t b = (h ^ 0x9E3779B9u) * 2246822519u;
+            const float ox = (float)(gx * tile) + cx;
+            const float oy = (float)(gy * tile) + cy;
+            glyph_at(ox + (float)((a >> 8) & 63u), oy + (float)((a >> 14) & 63u), 1,
+                (a & 1u) ? 0xFF2F7F36 : 0xFF174A1F, TUFT[(a >> 2) & 3u]);
+            glyph_at(ox + (float)((b >> 8) & 63u), oy + (float)((b >> 14) & 63u), 1,
+                (b & 1u) ? 0xFF2F7F36 : 0xFF174A1F, TUFT[(b >> 2) & 3u]);
+            if (((a >> 24) & 15u) == 0u) {
+                const float sx = ox + (float)((b >> 5) & 63u);
+                const float sy = oy + (float)((b >> 11) & 63u);
+                glyph_at(sx, sy, 1, 0xFF8E8E98, "\xE2\x97\x8F");
+                if ((b >> 29) & 1u)
+                    glyph_at(sx + 9.0f, sy + 4.0f, 1, 0xFF6E6E78, "\xE2\x97\x8F");
+            }
         }
     }
 
@@ -1293,7 +1674,7 @@ static void draw_world(void)
             glyph_at(g->x + cx, g->y + cy, 2, 0xFFFF5A7A, "+");
             continue;
         }
-        const uint32_t col = g->val >= 10 ? 0xFFFF4F4F : (g->val >= 3 ? 0xFF4FE04F : 0xFF4F9BFF);
+        const uint32_t col = g->val >= 10 ? 0xFFFF4F4F : (g->val >= 3 ? 0xFF4FFFE0 : 0xFF4F9BFF);
         glyph_at(g->x + cx, g->y + cy, 1, col, "\xE2\x97\x86");
     }
 
@@ -1305,7 +1686,7 @@ static void draw_world(void)
         const float radius = 55.0f + (float)p->wl[3] * 10.0f;
         for (int k = 0; k < 20; k++) {
             const int a = k * 128 / 20 + frames / 3;
-            glyph_at(p->x + cx + cos_t(a) * radius, p->y + cy + sin_t(a) * radius, 2, 0xFF86E086, ".");
+            glyph_at(p->x + cx + cos_t(a) * radius, p->y + cy + sin_t(a) * radius, 2, 0xFFE8FFD0, ".");
         }
     }
 
@@ -1368,13 +1749,23 @@ static void draw_world(void)
             tx((int)sx - 10, (int)sy - 52, 1, 0xFF606070, PLAYER_TAG[pi]);
             continue;
         }
-        if (p->iframes <= 0 || (frames / 3) % 2 == 0)
-            glyph_at(sx, sy, 3, PLAYER_COLOR[pi], "@");
+        // Marcador circular colorido para identificar cada heroi durante a batalha.
+        for (int ring = 0; ring < 16; ring++) {
+            const int a = ring * 128 / 16;
+            glyph_at(sx + cos_t(a) * 25.0f, sy + 27.0f + sin_t(a) * 10.0f,
+                     1, PLAYER_COLOR[pi], ".");
+        }
+        if (p->iframes <= 0 || (frames / 3) % 2 == 0) {
+            if (spr.ready)
+                spr_hero(sx, sy, p->hero, p->anim > 0 ? (p->anim / 6) % SPR_FRAMES : 0, p->face_left != 0, 0xFFFFFFFF);
+            else
+                draw_hero(sx, sy, PLAYER_COLOR[pi]);
+        }
         if (coop)
-            tx((int)sx - 10, (int)sy - 52, 1, PLAYER_COLOR[pi], PLAYER_TAG[pi]);
+            tx((int)sx - 10, (int)sy - 62, 1, PLAYER_COLOR[pi], PLAYER_TAG[pi]);
         const int cells = 6;
         const int filled = p->hp * cells / p->maxhp;
-        draw_bar((int)sx - cells * 5, (int)sy + 34, 1, cells, filled, 0xFFE03030, 0xFF301010);
+        draw_bar((int)sx - cells * 5, (int)sy + 44, 1, cells, filled, 0xFFE03030, 0xFF301010);
     }
 }
 
@@ -1404,40 +1795,54 @@ static void draw_hud_solo(const Player *p)
 }
 
 // Um bloco por jogador, em quatro colunas na parte de baixo da tela.
+static void draw_hud_panel(int x, int y, int w, int h)
+{
+    // Moldura dourada e interior azul-marinho no estilo da interface do lobby.
+    if (!spr.ready)
+        return;
+    spr_rect((float)x, (float)y, (float)w, (float)h, 0xFFB87520);
+    spr_rect((float)x + 3.0f, (float)y + 3.0f, (float)w - 6.0f, (float)h - 6.0f, 0xFFFFD65A);
+    spr_rect((float)x + 7.0f, (float)y + 7.0f, (float)w - 14.0f, (float)h - 14.0f, 0xFF111A43);
+}
+
 static void draw_hud_coop(void)
 {
     char buf[200];
+    const int active = count_active();
+    const bool two_sides = active <= 2;
     for (int i = 0; i < MAX_PLAYERS; i++) {
         const Player *p = &Pl[i];
         if (!p->active)
             continue;
-        const int x0 = i * ((int)W / 4) + 8;
-        const int y0 = (int)H - 106;
+        int x0, panel_w;
+        if (two_sides) {
+            panel_w = 310;
+            x0 = (i == 0) ? 18 : (int)W - panel_w - 18;
+        } else {
+            panel_w = (int)W / 4 - 14;
+            x0 = i * ((int)W / 4) + 7;
+        }
+        const int y0 = (int)H - 112;
         const uint32_t col = PLAYER_COLOR[i];
+        draw_hud_panel(x0, y0, panel_w, 98);
+        if (spr.ready)
+            spr_portrait((float)x0 + 12.0f, (float)y0 + 10.0f, p->hero, 72.0f, 0xFFFFFFFF);
         if (p->hp <= 0) {
-            snprintf(buf, sizeof buf, "%s CAÍDO - ache um Frango", PLAYER_TAG[i]);
-            tx(x0, y0 + 28, 1, 0xFF909098, buf);
+            snprintf(buf, sizeof buf, "%s CAÍDO", PLAYER_TAG[i]);
+            tx(x0 + 92, y0 + 26, 2, 0xFFAAAAAA, buf);
+            tx(x0 + 92, y0 + 56, 1, 0xFFFFD65A, "Aguarde um Frango");
             continue;
         }
+        snprintf(buf, sizeof buf, "%s  Nv.%d", PLAYER_TAG[i], p->level);
+        tx(x0 + 92, y0 + 13, 2, col, buf);
+        snprintf(buf, sizeof buf, "%d / %d", p->hp, p->maxhp);
+        tx(x0 + 92, y0 + 39, 2, 0xFFFFFFFF, buf);
+        draw_bar(x0 + 92, y0 + 62, 1, two_sides ? 20 : 11,
+                 p->hp * (two_sides ? 20 : 11) / p->maxhp, 0xFFE33A42, 0xFF49202B);
         const int need = xp_needed(p->level);
-        draw_bar(x0, y0, 1, 30, p->xp * 30 / need, col, 0xFF16162A);
-        snprintf(buf, sizeof buf, "%s Nível %d  Vida %d/%d", PLAYER_TAG[i], p->level, p->hp, p->maxhp);
-        clip_cells(buf, 30);
-        tx(x0, y0 + 28, 1, col, buf);
-        int n = 0;
-        buf[0] = 0;
-        for (int k = 0; k < NUM_WEAPONS; k++)
-            if (p->wl[k] > 0 && n < 150)
-                n += snprintf(buf + n, sizeof buf - (size_t)n, "%s %d ", WEAPON_SHORT[k], p->wl[k]);
-        clip_cells(buf, 30);
-        tx(x0, y0 + 50, 1, 0xFF9FD0FF, buf);
-        n = 0;
-        buf[0] = 0;
-        for (int k = 0; k < NUM_PASSIVES; k++)
-            if (p->pl[k] > 0 && n < 150)
-                n += snprintf(buf + n, sizeof buf - (size_t)n, "%s %d ", PASSIVE_SHORT[k], p->pl[k]);
-        clip_cells(buf, 30);
-        tx(x0, y0 + 72, 1, 0xFFB0E0A0, buf);
+        tx(x0 + 92, y0 + 78, 1, 0xFFFFD65A, "EXP");
+        draw_bar(x0 + 132, y0 + 78, 1, two_sides ? 15 : 7,
+                 p->xp * (two_sides ? 15 : 7) / need, col, 0xFF252B48);
     }
 }
 
@@ -1514,8 +1919,37 @@ static void draw_levelup(void)
 static void render_title(void)
 {
     char buf[120];
-    tx_center(100, 7, 0xFFFFD23F, "SURVIVORS 360");
-    tx_center(250, 3, 0xFFFFFFFF, "Sobreviva por 30 minutos");
+    tx_center(70, 7, 0xFFFFD23F, "SURVIVORS 360");
+    tx_center(215, 3, 0xFFFFFFFF, "Sobreviva por 30 minutos");
+    if (spr.ready) {
+        // Um quadro por controle: retrato e nome do personagem (esquerda/direita troca).
+        for (int i = 0; i < MAX_PLAYERS; i++) {
+            const int cx = (int)W / 2 + (int)((float)(i - 1) * 310.0f - 155.0f);
+            const int hero = hero_pick[i];
+            if (joined[i]) {
+                spr_portrait((float)(cx - 64), 290.0f, hero, 128.0f, 0xFFFFFFFF);
+                tx_center_at(cx, 424, 2, PLAYER_COLOR[i], PLAYER_TAG[i]);
+                snprintf(buf, sizeof buf, "%s", HERO_NAME[hero]);
+                tx_center_at(cx, 464, 2, 0xFFFFFFFF, buf);
+                tx_center_at(cx, 504, 2, 0xFF7FF0FF, "PRONTO");
+            } else if (pad_on[i]) {
+                spr_portrait((float)(cx - 64), 290.0f, hero, 128.0f, 0x60FFFFFF);
+                tx_center_at(cx, 424, 2, 0xFFA0A0B8, PLAYER_TAG[i]);
+                snprintf(buf, sizeof buf, "%s", HERO_NAME[hero]);
+                tx_center_at(cx, 464, 2, 0xFF8A8AA0, buf);
+                tx_center_at(cx, 504, 2, 0xFFA0A0B8, "A: entrar");
+            } else {
+                tx_center_at(cx, 424, 2, 0xFF505068, PLAYER_TAG[i]);
+                tx_center_at(cx, 464, 2, 0xFF505068, "sem controle");
+            }
+        }
+        if ((frames / 30) % 2 == 0)
+            tx_center(552, 3, 0xFF7FF0FF, "Pressione START");
+        tx_center(610, 2, 0xFFA0A0B8, "Esquerda/direita: personagem   A: entrar   B: sair da fila");
+        tx_center(650, 2, 0xFFA0A0B8, "As armas atacam sozinhas. Colete gemas e suba de nível.");
+        tx_center(690, 2, 0xFFA0A0B8, "Analógico: mover   START: pausar   BACK: sair   Frango revive aliados");
+        return;
+    }
     for (int i = 0; i < MAX_PLAYERS; i++) {
         const int y = 330 + i * 40;
         if (joined[i]) {
@@ -1536,9 +1970,107 @@ static void render_title(void)
     tx_center(670, 2, 0xFFA0A0B8, "START: pausar   BACK: sair   Frango revive aliados");
 }
 
+static void draw_menu_button(float x, float y, float w, float h, const char *label, bool selected)
+{
+    const uint32_t pulse = ((frames / 15) % 2 == 0) ? 0xFFFFE98Au : 0xFFFFFFFFu;
+    spr_rect(x, y, w, h, 0xFF172B91u);
+    spr_rect(x, y, w, 5, 0xFFFFC34Au);
+    spr_rect(x, y + h - 5, w, 5, 0xFF9B4A16u);
+    spr_rect(x, y, 5, h, 0xFFFFC34Au);
+    spr_rect(x + w - 5, y, 5, h, 0xFFFFC34Au);
+    if (selected) {
+        spr_rect(x - 5, y - 5, w + 10, 3, pulse);
+        spr_rect(x - 5, y + h + 2, w + 10, 3, pulse);
+        spr_rect(x - 5, y - 5, 3, h + 10, pulse);
+        spr_rect(x + w + 2, y - 5, 3, h + 10, pulse);
+    }
+    tx_center_at((int)(x + w / 2), (int)(y + h / 2 - 12), 3, 0xFFFFFFFFu, label);
+}
+
+static void render_menu(void)
+{
+    spr_draw_in(&ttl.tex, TITLE_W, TITLE_H, 0, 0, 1280, 720, 0.0f, 0.0f, (float)W, (float)H, false, 0xFFFFFFFF);
+    // Botao ONLINE adicional; os botoes originais continuam no fundo.
+    const float sx = (float)W / 1280.0f;
+    const float sy = (float)H / 720.0f;
+    draw_menu_button(850.0f * sx, 410.0f * sy, 270.0f * sx, 68.0f * sy,
+                     "ONLINE", menu_sel == 1);
+    // Realce os botoes originais que ja estao desenhados na imagem de fundo.
+    {
+        static const int BX[5] = { 465, 0, 510, 510, 510 };
+        static const int BY[5] = { 295, 0, 417, 503, 588 };
+        static const int BW[5] = { 350, 0, 260, 260, 260 };
+        static const int BH[5] = { 92, 0, 64, 64, 64 };
+        if (menu_sel != 1) {
+            const float x = BX[menu_sel] * sx, y = BY[menu_sel] * sy;
+            const float w = BW[menu_sel] * sx, h = BH[menu_sel] * sy;
+            const uint32_t pulse = ((frames / 15) % 2 == 0) ? 0xFFFFE98Au : 0xFFFFFFFFu;
+            spr_rect(x - 6, y - 6, w + 12, 4, pulse);
+            spr_rect(x - 6, y + h + 2, w + 12, 4, pulse);
+            spr_rect(x - 6, y - 6, 4, h + 12, pulse);
+            spr_rect(x + w + 2, y - 6, 4, h + 12, pulse);
+        }
+    }
+    if (menu_msg > 0)
+        tx_center(660, 3, 0xFFFFE98A, "Em breve!");
+    else
+        tx_center(680, 2, 0xFFE0C0C0, "Direcional: escolher   A: confirmar");
+}
+
+static void render_online(void)
+{
+    const float sx = (float)W / 1280.0f;
+    const float sy = (float)H / 720.0f;
+    char buf[128];
+    spr_draw_in(&ttl.tex, TITLE_W, TITLE_H, 0, 0, 1280, 720, 0.0f, 0.0f, (float)W, (float)H, false, 0xFFFFFFFF);
+    spr_rect(0, 0, (float)W, (float)H, 0xA0000000u);
+    spr_rect(300.0f * sx, 34.0f * sy, 680.0f * sx, 100.0f * sy, 0xFF101A48u);
+    spr_rect(300.0f * sx, 34.0f * sy, 680.0f * sx, 6.0f * sy, 0xFFFFC34Au);
+    tx_center(58, 5, 0xFFFFFFFFu, "ONLINE");
+    if (online_page == 0) {
+        draw_menu_button(340.0f * sx, 230.0f * sy, 600.0f * sx, 105.0f * sy, "ENTRAR NA SALA", online_sel == 0);
+        draw_menu_button(340.0f * sx, 375.0f * sy, 600.0f * sx, 105.0f * sy, "CRIAR SALA", online_sel == 1);
+        draw_menu_button(500.0f * sx, 560.0f * sy, 280.0f * sx, 72.0f * sy, "SAIR", online_sel == 2);
+        tx_center(680, 2, 0xFFE0C0C0u, "A: selecionar   B: voltar");
+    } else if (online_page == 2) {
+        tx_center(230, 3, 0xFFFFFFFFu, "DIGITE O CODIGO DA SALA");
+        for (int i = 0; i < 6; i++) {
+            snprintf(buf, sizeof buf, "%d", online_digits[i]);
+            tx_center_at((int)(W / 2 - 150 * sx + i * 60 * sx), (int)(340 * sy), 6,
+                         i == online_digit_pos ? 0xFFFFE98Au : 0xFFFFFFFFu, buf);
+        }
+        tx_center(470, 2, 0xFFE0C0C0u, "CIMA/BAIXO: alterar   ESQUERDA/DIREITA: escolher");
+        tx_center(520, 2, 0xFFE0C0C0u, "A: conectar   B: voltar");
+    } else {
+        snprintf(buf, sizeof buf, "CODIGO DA SALA: %06u", (unsigned)online_code);
+        tx_center(230, 4, 0xFFFFE98Au, buf);
+        if (online_page == 3) {
+            tx_center(340, 3, 0xFF7FF0FFu, "CONECTADO A SALA!");
+            tx_center(410, 2, 0xFFFFFFFFu, "Conexao de rede estabelecida.");
+            tx_center(470, 2, 0xFFE0C0C0u, "B: sair da sala");
+        } else {
+            tx_center(340, 3, 0xFFFFFFFFu, "CONECTANDO...");
+            tx_center(410, 2, 0xFFE0C0C0u, "Aguarde o outro jogador entrar.");
+            tx_center(470, 2, 0xFFE0C0C0u, "B: cancelar");
+        }
+        if (online_msg > 0 || rede_estado() == R_ERRO) {
+            snprintf(buf, sizeof buf, "%s", rede_falha());
+            tx_center(550, 2, 0xFFFF7777u, buf);
+        }
+    }
+}
+
 static void render(void)
 {
     char buf[120];
+    if (state == ST_MENU) {
+        render_menu();
+        return;
+    }
+    if (state == ST_ONLINE) {
+        render_online();
+        return;
+    }
     if (state == ST_TITLE) {
         render_title();
         return;
@@ -1574,6 +2106,13 @@ static void render(void)
 
 // ---------------------------------------------------------------- loop principal
 
+static uint32_t clear_color(void)
+{
+    if (state == ST_MENU)
+        return 0xFF000000u;
+    return state == ST_TITLE ? 0xFF1A0508u : 0xFF1F5A28u;
+}
+
 static void run(void)
 {
     uint32_t prev[MAX_PLAYERS] = { 0 };
@@ -1606,6 +2145,10 @@ static void run(void)
                 buttons |= BTN_UP;
             if (g->thumb_ly < -16000)
                 buttons |= BTN_DOWN;
+            if (g->thumb_lx > 16000)
+                buttons |= BTN_RIGHT;
+            if (g->thumb_lx < -16000)
+                buttons |= BTN_LEFT;
             pd->buttons = buttons;
             pd->pressed = buttons & ~prev[i];
             prev[i] = buttons;
@@ -1623,6 +2166,8 @@ static void run(void)
             break;
 
         step(pads);
+        if (want_quit)
+            break;
 
         uint32_t address;
         const NTSTATUS status = xsdk_present_begin(&address, BEGIN_TIMEOUT_MS);
@@ -1632,7 +2177,7 @@ static void run(void)
         }
         (void)xsdk_gpu_set_target(W, H);
         render();
-        xsdk_gpu_resolve(address, W, H, 0xFF101018);
+        xsdk_gpu_resolve(address, W, H, clear_color());
         xsdk_present_end();
     }
 }
@@ -1663,6 +2208,10 @@ int main(void)
     xsdk_log_write("survivors: a tela e %ux%u", (unsigned)width, (unsigned)height);
 
     (void)xsdk_text_open();
+    (void)sprites_open();
+    title_open();
+    if (!ttl.ready)
+        state = ST_TITLE;
 
     HANDLE feeder = 0;
     HANDLE loader = 0;
@@ -1671,6 +2220,9 @@ int main(void)
     run();
 
     music_stop(feeder, loader);
+    (void)xsdk_gpu_wait(xsdk_gpu_fence(), 1000);
+    title_close();
+    sprites_close();
     (void)xsdk_text_close();
 
     xsdk_present_close();
