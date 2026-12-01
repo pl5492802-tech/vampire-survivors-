@@ -83,3 +83,27 @@ portanto esses nomes ainda compartilham a mesma classe visual/comportamental.
 A parede de plantas e descrita no cronograma original, mas nao possui uma
 entidade propria no jogo e nao foi criada como obstaculo separado.
 21:00-29:59 seguem as ondas finais roteirizadas; aos 30:00 surge a Morte Vermelha.
+
+
+MAPA MAD FOREST
+- mapa.raw: textura top-down 1672x941 em ARGB32.
+- BACK (botao View/Back do controle): abre/fecha o mapa completo durante a partida.
+- A camera acompanha o jogador sobre o mapa ampliado.
+- O mapa e visual; colisao especifica de arvores/ruinas ainda nao foi implementada.
+
+
+SISTEMA DE EVOLUCOES / FUSOES
+Arma no nivel 8 + passivo compativel + baú apos 10 minutos = evolucao.
+Elites podem soltar baus; o chefe final tambem solta um.
+Receitas implementadas:
+Varinha Magica + Tomo Rapido = Varinha Sagrada
+Facas + Bracadeira = Mil Facas
+Livro Sagrado + Feitico = Vesperas Santas
+Alho + Coracao Vital = Devorador de Almas
+Relampago + Duplicador = La Borra
+Fogo + Espinafre = Bola de Fogo Infernal
+Pentagrama + Coroa = Pentavolucao
+Chicote + Coracao Vazio = Lagrima Sangrenta
+Passivos adicionais: Bracadeira, Feitico, Duplicador e Coroa.
+Observacao: sistema adaptado ao Survivors 360; nao foi compilado nem testado
+em hardware Xbox 360 nesta geracao.

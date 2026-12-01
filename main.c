@@ -1,7 +1,7 @@
 // Survivors 360: jogo no estilo Vampire Survivors para Xbox 360 (xsdk).
 // Inimigos, gemas e tiros sao glifos coloridos (xsdk_text_draw); os herois, vampiros, morcegos, esqueletos, fantasmas, lobisomens, zumbis, golens de lama e mumias sao sprites de textura (game:/sprites.raw).
 // Coop local de 1 a 4 jogadores (um por controle). Musica de fundo tocada de game:/music.raw.
-// Controles: analogico esquerdo ou direcional move, A confirma/entra, START pausa/comeca, BACK sai.
+// Controles: analogico esquerdo ou direcional move, A confirma/entra, START pausa, BACK abre/fecha o mapa.
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -36,6 +36,7 @@ enum {
 #define BTN_LEFT 0x0004u
 #define BTN_RIGHT 0x0008u
 #define BTN_START 0x0010u
+#define BTN_BACK 0x0020u
 #define BTN_CONFIRM 0x1000u
 #define BTN_B 0x2000u
 
@@ -44,15 +45,20 @@ enum {
 #define MUSIC_VOLUME 0.45f
 #define SPRITES_PATH "game:/sprites.raw"
 #define TITLE_PATH "game:/title.raw"
+#define MAP_PATH "game:/mapa.raw"
+#define MAP_W 1672
+#define MAP_H 941
+#define MAP_WORLD_W 5000.0f
+#define MAP_WORLD_H 2816.0f
 #define NUM_HEROES 12
 
 #define MAX_ENEMIES 320
 #define MAX_GEMS 220
 #define MAX_SHOTS 96
 #define MAX_FLASH 16
-#define NUM_WEAPONS 5
-#define NUM_PASSIVES 6
-#define MAX_WEAPON_LEVEL 6
+#define NUM_WEAPONS 8
+#define NUM_PASSIVES 11
+#define MAX_WEAPON_LEVEL 8
 #define MAX_PASSIVE_LEVEL 5
 #define BOSS_TIME (30 * 60 * 60)
 
@@ -105,24 +111,38 @@ static const EnemyDef ENEMY_DEFS[] = {
     { "\xE2\x97\x8F", 9, 0xFFFF2A2A, 5000, 1.00f, 30, 100, 52.0f }, // 5 A Morte (chefe)
 };
 
-static const char *const WEAPON_NAME[NUM_WEAPONS] = { "Varinha Mágica", "Facas", "Livro Sagrado", "Alho", "Relâmpago" };
-static const char *const WEAPON_SHORT[NUM_WEAPONS] = { "Varinha", "Faca", "Livro", "Alho", "Raio" };
+static const char *const WEAPON_NAME[NUM_WEAPONS] = { "Varinha Mágica", "Facas", "Livro Sagrado", "Alho", "Relâmpago", "Fogo", "Pentagrama", "Chicote" };
+static const char *const WEAPON_SHORT[NUM_WEAPONS] = { "Varinha", "Faca", "Livro", "Alho", "Raio", "Fogo", "Penta", "Chicote" };
 static const char *const WEAPON_DESC[NUM_WEAPONS] = {
     "Dispara no inimigo mais próximo",
     "Arremessa na direção em que você anda",
     "Livros giram ao seu redor",
     "Aura que fere e afasta os inimigos",
     "Raios caem em inimigos aleatórios",
+    "Lança bolas de fogo nos inimigos próximos",
+    "Explode e atinge os inimigos visíveis",
+    "Ataca horizontalmente na direção do personagem",
 };
-static const char *const PASSIVE_NAME[NUM_PASSIVES] = { "Força", "Asas", "Ímã", "Coração", "Tomo", "Regeneração" };
-static const char *const PASSIVE_SHORT[NUM_PASSIVES] = { "Força", "Veloc", "Ímã", "Vida", "Recarga", "Regen" };
+static const char *const PASSIVE_NAME[NUM_PASSIVES] = {
+    "Espinafre", "Asas", "Ímã", "Coração Vazio", "Tomo Rápido",
+    "Coração Vital", "Candelabrador", "Braçadeira", "Feitiço", "Duplicador", "Coroa"
+};
+static const char *const PASSIVE_SHORT[NUM_PASSIVES] = {
+    "Dano", "Veloc", "Ímã", "Vida", "Recarga", "Vital", "Área",
+    "Braço", "Feitiço", "Duplic.", "Coroa"
+};
 static const char *const PASSIVE_DESC[NUM_PASSIVES] = {
     "+10% de dano",
     "+8% de velocidade",
     "Atrai gemas de mais longe",
     "+15 de vida máxima",
     "-7% de recarga das armas",
-    "Recupera vida aos poucos",
+    "Regenera vida continuamente",
+    "+10% de área dos ataques",
+    "+10% de velocidade dos projéteis",
+    "+10% de duração dos efeitos",
+    "+1 projétil adicional a cada 2 níveis",
+    "+10% de experiência recebida",
 };
 
 static const int16_t COS_TABLE[128] = {
@@ -142,6 +162,8 @@ static State state = ST_MENU;
 static bool want_quit;
 static int menu_sel;
 static int menu_msg;
+static int pause_sel;
+static bool pause_settings;
 static int online_sel;
 static int online_msg;
 static int online_page;
@@ -160,6 +182,7 @@ typedef struct {
     float regen;
     int wl[NUM_WEAPONS];
     int pl[NUM_PASSIVES];
+    uint8_t evolved[NUM_WEAPONS];
     int cd[NUM_WEAPONS];
     float orbit;
     int pending;
@@ -181,6 +204,9 @@ static bool joined[MAX_PLAYERS] = { true, false, false, false };
 static bool pad_on[MAX_PLAYERS];
 static int kills;
 static float cam_x, cam_y;
+static XsdkTexture map_tex;
+static bool map_ready;
+static bool map_open;
 static int lu_player;
 static int hero_pick[MAX_PLAYERS] = { 0, 1, 2, 3 };
 
@@ -463,6 +489,33 @@ static bool sprites_open(void)
     spr.ready = true;
     xsdk_log_write("survivors: sprites carregados");
     return true;
+}
+
+static bool map_open_texture(void)
+{
+    FILE *f = fopen(MAP_PATH, "rb");
+    if (!f) { xsdk_log_write("survivors: mapa nao encontrado: " MAP_PATH); return false; }
+    const size_t bytes = (size_t)MAP_W * MAP_H * 4u;
+    uint32_t *pixels = (uint32_t *)malloc(bytes);
+    if (!pixels) { fclose(f); return false; }
+    const size_t got = fread(pixels, 1u, bytes, f);
+    fclose(f);
+    if (got != bytes) { free(pixels); xsdk_log_write("survivors: mapa.raw incompleto"); return false; }
+    NTSTATUS st = xsdk_texture_create(&map_tex, XSDK_FORMAT_A8R8G8B8, MAP_W, MAP_H, 1, true);
+    if (!NT_SUCCESS(st)) { free(pixels); xsdk_log_write("survivors: textura do mapa falhou: 0x%08X", (unsigned)st); return false; }
+    xsdk_texture_upload(&map_tex, 0, pixels, MAP_W * 4u);
+    free(pixels);
+    xsdk_gpu_invalidate(map_tex.address, map_tex.size_bytes);
+    map_ready = true;
+    xsdk_log_write("survivors: mapa Mad Forest carregado");
+    return true;
+}
+
+static void map_close_texture(void)
+{
+    if (map_ready) xsdk_texture_free(&map_tex);
+    map_ready = false;
+    map_open = false;
 }
 
 static void sprites_close(void)
@@ -872,12 +925,25 @@ static int nearest_player(float x, float y)
 
 static int dmg_of(const Player *p, int base)
 {
-    return base * (100 + 10 * p->pl[0]) / 100;
+    int evolved_count = 0;
+    for (int i = 0; i < NUM_WEAPONS; i++)
+        evolved_count += p->evolved[i] ? 1 : 0;
+    return base * (100 + 10 * p->pl[0] + 80 * evolved_count) / 100;
 }
 
 static int cd_of(const Player *p, int base)
 {
-    return base * (100 - 7 * p->pl[4]) / 100;
+    int evolved_count = 0;
+    for (int i = 0; i < NUM_WEAPONS; i++)
+        evolved_count += p->evolved[i] ? 1 : 0;
+    int pct = 7 * p->pl[4] + 10 * evolved_count;
+    if (pct > 65) pct = 65;
+    return base * (100 - pct) / 100;
+}
+
+static float area_of(const Player *p, float base)
+{
+    return base * (100.0f + 10.0f * (float)p->pl[6]) / 100.0f;
 }
 
 static int xp_needed(int level)
@@ -900,6 +966,7 @@ static void new_player(Player *p, float x, float y)
 
 static void reset_game(void)
 {
+    map_open = false;
     memset(enemies, 0, sizeof enemies);
     memset(shots, 0, sizeof shots);
     memset(gems, 0, sizeof gems);
@@ -970,12 +1037,16 @@ static void kill_enemy(int i)
     e->alive = 0;
     kills++;
     drop_gem(e->x, e->y, d->xp, 0, who);
-    if (e->type == 4 && rnd(100) < 40)
+    if (e->type == 4 && rnd(100) < 18)
+        drop_gem(e->x + 14.0f, e->y, 0, 2, who);
+    else if (e->type == 4 && rnd(100) < 28)
         drop_gem(e->x + 14.0f, e->y, 0, 1, who);
     else if (e->type < 4 && rnd(100) < 1)
         drop_gem(e->x + 10.0f, e->y, 0, 1, who);
-    if (e->type == 5)
+    if (e->type == 5) {
+        drop_gem(e->x + 20.0f, e->y, 0, 2, who);
         state = ST_WIN;
+    }
 }
 
 static void damage_enemy(int i, int dmg)
@@ -1113,6 +1184,57 @@ static void fire_lightning(Player *p)
     }
 }
 
+static void fire_fireball(Player *p)
+{
+    const int lvl = p->wl[5];
+    const int t = nearest_enemy(p->x, p->y, NULL, 0);
+    if (t < 0)
+        return;
+    float dx = enemies[t].x - p->x;
+    float dy = enemies[t].y - p->y;
+    normalize(&dx, &dy);
+    const float speed = 5.5f + (float)lvl * 0.35f;
+    add_shot(2, p->x, p->y, dx * speed, dy * speed,
+             dmg_of(p, 12 + lvl * 5), 100, 2 + lvl / 2);
+}
+
+static void fire_pentagram(Player *p)
+{
+    const int lvl = p->wl[6];
+    const float reach_x = area_of(p, (float)W * 0.58f);
+    const float reach_y = area_of(p, (float)H * 0.58f);
+    for (int i = 0; i < MAX_ENEMIES; i++) {
+        Enemy *e = &enemies[i];
+        if (!e->alive)
+            continue;
+        const float dx = e->x - p->x;
+        const float dy = e->y - p->y;
+        if (dx < -reach_x || dx > reach_x || dy < -reach_y || dy > reach_y)
+            continue;
+        add_flash(e->x, e->y);
+        damage_enemy(i, dmg_of(p, 18 + lvl * 8));
+    }
+}
+
+static void fire_whip(Player *p)
+{
+    const int lvl = p->wl[7];
+    const float reach = area_of(p, 78.0f + (float)lvl * 12.0f);
+    const float half_height = area_of(p, 24.0f + (float)lvl * 3.0f);
+    for (int i = 0; i < MAX_ENEMIES; i++) {
+        Enemy *e = &enemies[i];
+        if (!e->alive)
+            continue;
+        const float dx = e->x - p->x;
+        const float dy = e->y - p->y;
+        const bool in_front = p->face_left ? (dx <= 12.0f && dx >= -reach) : (dx >= -12.0f && dx <= reach);
+        if (in_front && dy >= -half_height && dy <= half_height) {
+            add_flash(e->x, e->y);
+            damage_enemy(i, dmg_of(p, 8 + lvl * 4));
+        }
+    }
+}
+
 static void update_weapons(Player *p)
 {
     // Varinha
@@ -1129,7 +1251,7 @@ static void update_weapons(Player *p)
     if (p->wl[2] > 0) {
         const int lvl = p->wl[2];
         const int n = 1 + lvl / 2;
-        const float radius = 70.0f + (float)lvl * 4.0f;
+        const float radius = area_of(p, 70.0f + (float)lvl * 4.0f);
         p->orbit += 1.0f + 0.2f * (float)lvl;
         for (int b = 0; b < n; b++) {
             const int a = (int)p->orbit + b * 128 / n;
@@ -1152,7 +1274,7 @@ static void update_weapons(Player *p)
     // Alho: pulso de dano em area
     if (p->wl[3] > 0 && --p->cd[3] <= 0) {
         const int lvl = p->wl[3];
-        const float radius = 55.0f + (float)lvl * 10.0f;
+        const float radius = area_of(p, 55.0f + (float)lvl * 10.0f);
         p->cd[3] = cd_of(p, 30);
         for (int i = 0; i < MAX_ENEMIES; i++) {
             Enemy *e = &enemies[i];
@@ -1175,6 +1297,21 @@ static void update_weapons(Player *p)
     if (p->wl[4] > 0 && --p->cd[4] <= 0) {
         p->cd[4] = cd_of(p, 90);
         fire_lightning(p);
+    }
+    // Fogo: projétil explosivo que persegue o inimigo mais próximo.
+    if (p->wl[5] > 0 && --p->cd[5] <= 0) {
+        p->cd[5] = cd_of(p, 72);
+        fire_fireball(p);
+    }
+    // Pentagrama: explosão mágica nos inimigos que estão na tela.
+    if (p->wl[6] > 0 && --p->cd[6] <= 0) {
+        p->cd[6] = cd_of(p, 210);
+        fire_pentagram(p);
+    }
+    // Chicote: golpe horizontal na direção em que o herói está virado.
+    if (p->wl[7] > 0 && --p->cd[7] <= 0) {
+        p->cd[7] = cd_of(p, 48);
+        fire_whip(p);
     }
 }
 
@@ -1208,6 +1345,19 @@ static void update_shots(void)
             if (s->nhit < 4)
                 s->hit[s->nhit++] = (int16_t)j;
             damage_enemy(j, s->dmg);
+            if (s->kind == 2) {
+                const float splash = 34.0f;
+                for (int q = 0; q < MAX_ENEMIES; q++) {
+                    if (q == j || !enemies[q].alive)
+                        continue;
+                    const float ax = enemies[q].x - s->x;
+                    const float ay = enemies[q].y - s->y;
+                    if (ax * ax + ay * ay <= splash * splash)
+                        damage_enemy(q, s->dmg / 2);
+                }
+                s->alive = 0;
+                break;
+            }
             if (--s->pierce <= 0) {
                 s->alive = 0;
                 break;
@@ -1276,6 +1426,32 @@ static void revive_all(const Player *src)
     }
 }
 
+/* Evolucoes: arma nivel 8 + passivo compativel + bau apos 10 minutos. */
+static const int EVO_PASSIVE[NUM_WEAPONS] = { 4, 7, 8, 5, 9, 0, 10, 3 };
+static const char *const EVO_NAME[NUM_WEAPONS] = {
+    "Varinha Sagrada", "Mil Facas", "Vesperas Santas", "Devorador de Almas",
+    "La Borra", "Pentavolucao", "Bola de Fogo Infernal", "Lagrima Sangrenta"
+};
+
+static int evolve_one(Player *p)
+{
+    int choices[NUM_WEAPONS];
+    int n = 0;
+    if (frames < 10 * 3600)
+        return 0;
+    for (int w = 0; w < NUM_WEAPONS; w++) {
+        const int req = EVO_PASSIVE[w];
+        if (p->wl[w] >= MAX_WEAPON_LEVEL && p->pl[req] > 0 && !p->evolved[w])
+            choices[n++] = w;
+    }
+    if (n == 0)
+        return 0;
+    const int w = choices[rnd(n)];
+    p->evolved[w] = 1;
+    p->wl[w] = MAX_WEAPON_LEVEL + 1;
+    return w + 1;
+}
+
 static void update_gems(void)
 {
     for (int i = 0; i < MAX_GEMS; i++) {
@@ -1301,6 +1477,14 @@ static void update_gems(void)
             g->alive = 0;
             if (g->kind == 0) {
                 p->xp += g->val;
+            } else if (g->kind == 2) {
+                const int evolved_weapon = evolve_one(p);
+                if (evolved_weapon == 0) {
+                    p->hp += 35;
+                    if (p->hp > p->maxhp) p->hp = p->maxhp;
+                    p->xp += 5;
+                }
+                revive_all(p);
             } else {
                 p->hp += 25;
                 if (p->hp > p->maxhp)
@@ -1703,7 +1887,11 @@ static void step(const Pad *pads)
         break;
     }
     case ST_PLAY:
+        if (any_pressed(pads, BTN_BACK)) { map_open = !map_open; break; }
+        if (map_open) break;
         if (any_pressed(pads, BTN_START)) {
+            pause_sel = 0;
+            pause_settings = false;
             state = ST_PAUSE;
             break;
         }
@@ -1748,8 +1936,33 @@ static void step(const Pad *pads)
         break;
     }
     case ST_PAUSE:
-        if (any_pressed(pads, BTN_START))
-            state = ST_PLAY;
+        // O mundo continua sendo desenhado, mas update_play nao roda:
+        // inimigos, projeteis, animacoes e camera ficam exatamente congelados.
+        if (pause_settings) {
+            if (any_pressed(pads, BTN_B) || any_pressed(pads, BTN_START))
+                pause_settings = false;
+        } else {
+            if (any_pressed(pads, BTN_UP))
+                pause_sel = (pause_sel + 3) % 3;
+            if (any_pressed(pads, BTN_DOWN))
+                pause_sel = (pause_sel + 1) % 3;
+            if (any_pressed(pads, BTN_B) || any_pressed(pads, BTN_START)) {
+                state = ST_PLAY;
+                pause_settings = false;
+            } else if (any_pressed(pads, BTN_CONFIRM)) {
+                if (pause_sel == 0) {
+                    state = ST_PLAY;
+                } else if (pause_sel == 1) {
+                    pause_settings = true;
+                } else {
+                    // Sair da partida e voltar ao menu principal.
+                    map_open = false;
+                    pause_settings = false;
+                    state = ST_MENU;
+                    menu_sel = 0;
+                }
+            }
+        }
         break;
     case ST_OVER:
     case ST_WIN:
@@ -1794,38 +2007,14 @@ static void draw_world(void)
     const float cy = (float)H / 2.0f - cam_y;
     const bool coop = count_active() > 1;
 
-    // Chao: grama com tufos e pedrinhas, que rolam com a camera.
-    const int tile = 96;
-    int gx0 = (int)((cam_x - (float)W / 2.0f) / (float)tile) - 1;
-    int gy0 = (int)((cam_y - (float)H / 2.0f) / (float)tile) - 1;
-    if (cam_x < 0.0f)
-        gx0 -= 1;
-    if (cam_y < 0.0f)
-        gy0 -= 1;
-    const int nx = (int)W / tile + 3;
-    const int ny = (int)H / tile + 3;
-    static const char *const TUFT[4] = { "v", "w", "'", "\"" };
-    for (int j = 0; j < ny; j++) {
-        for (int i = 0; i < nx; i++) {
-            const int gx = gx0 + i;
-            const int gy = gy0 + j;
-            const uint32_t h = ((uint32_t)gx * 73856093u) ^ ((uint32_t)gy * 19349663u);
-            const uint32_t a = h * 2654435761u;
-            const uint32_t b = (h ^ 0x9E3779B9u) * 2246822519u;
-            const float ox = (float)(gx * tile) + cx;
-            const float oy = (float)(gy * tile) + cy;
-            glyph_at(ox + (float)((a >> 8) & 63u), oy + (float)((a >> 14) & 63u), 1,
-                (a & 1u) ? 0xFF2F7F36 : 0xFF174A1F, TUFT[(a >> 2) & 3u]);
-            glyph_at(ox + (float)((b >> 8) & 63u), oy + (float)((b >> 14) & 63u), 1,
-                (b & 1u) ? 0xFF2F7F36 : 0xFF174A1F, TUFT[(b >> 2) & 3u]);
-            if (((a >> 24) & 15u) == 0u) {
-                const float sx = ox + (float)((b >> 5) & 63u);
-                const float sy = oy + (float)((b >> 11) & 63u);
-                glyph_at(sx, sy, 1, 0xFF8E8E98, "\xE2\x97\x8F");
-                if ((b >> 29) & 1u)
-                    glyph_at(sx + 9.0f, sy + 4.0f, 1, 0xFF6E6E78, "\xE2\x97\x8F");
-            }
-        }
+    // Mapa amplo da Mad Forest: textura ocupa o mundo e a camera acompanha o jogador.
+    if (map_ready) {
+        const float map_left = -MAP_WORLD_W * 0.5f + cx;
+        const float map_top = -MAP_WORLD_H * 0.5f + cy;
+        spr_draw_in(&map_tex, MAP_W, MAP_H, 0, 0, MAP_W, MAP_H, map_left, map_top,
+                    MAP_WORLD_W, MAP_WORLD_H, false, 0xFFFFFFFFu);
+    } else {
+        spr_rect(0, 0, (float)W, (float)H, 0xFF17351Bu);
     }
 
     // Gemas
@@ -1837,6 +2026,10 @@ static void draw_world(void)
             glyph_at(g->x + cx, g->y + cy, 2, 0xFFFF5A7A, "+");
             continue;
         }
+        if (g->kind == 2) {
+            glyph_at(g->x + cx, g->y + cy, 3, 0xFFFFD34E, "▣");
+            continue;
+        }
         const uint32_t col = g->val >= 10 ? 0xFFFF4F4F : (g->val >= 3 ? 0xFF4FFFE0 : 0xFF4F9BFF);
         glyph_at(g->x + cx, g->y + cy, 1, col, "\xE2\x97\x86");
     }
@@ -1846,7 +2039,7 @@ static void draw_world(void)
         const Player *p = &Pl[pi];
         if (!is_alive(p) || p->wl[3] <= 0)
             continue;
-        const float radius = 55.0f + (float)p->wl[3] * 10.0f;
+        const float radius = area_of(p, 55.0f + (float)p->wl[3] * 10.0f);
         for (int k = 0; k < 20; k++) {
             const int a = k * 128 / 20 + frames / 3;
             glyph_at(p->x + cx + cos_t(a) * radius, p->y + cy + sin_t(a) * radius, 2, 0xFFE8FFD0, ".");
@@ -1921,6 +2114,8 @@ static void draw_world(void)
             continue;
         if (s->kind == 0)
             glyph_at(s->x + cx, s->y + cy, 1, 0xFF7FF0FF, "\xE2\x97\x8F");
+        else if (s->kind == 2)
+            glyph_at(s->x + cx, s->y + cy, 2, 0xFFFF7020, "\xE2\x97\x8F");
         else
             glyph_at(s->x + cx, s->y + cy, 1, 0xFFFFFFFF, "\xE2\x96\xAC");
     }
@@ -1932,7 +2127,7 @@ static void draw_world(void)
             continue;
         const int lvl = p->wl[2];
         const int n = 1 + lvl / 2;
-        const float radius = 70.0f + (float)lvl * 4.0f;
+        const float radius = area_of(p, 70.0f + (float)lvl * 4.0f);
         for (int b = 0; b < n; b++) {
             const int a = (int)p->orbit + b * 128 / n;
             glyph_at(p->x + cx + cos_t(a) * radius, p->y + cy + sin_t(a) * radius, 2, 0xFF4FA3FF, "\xE2\x96\xA0");
@@ -1998,6 +2193,9 @@ static void draw_hud_solo(const Player *p)
 
     n = 0;
     buf[0] = 0;
+    for (int i = 0; i < NUM_WEAPONS; i++)
+        if (p->evolved[i] && n < 150)
+            n += snprintf(buf + n, sizeof buf - (size_t)n, "%s EVO   ", WEAPON_SHORT[i]);
     for (int i = 0; i < NUM_PASSIVES; i++)
         if (p->pl[i] > 0 && n < 150)
             n += snprintf(buf + n, sizeof buf - (size_t)n, "%s %d   ", PASSIVE_SHORT[i], p->pl[i]);
@@ -2123,6 +2321,10 @@ static void draw_levelup(void)
         }
         tx(px + 20, y0 + 70, 2, sel ? 0xFFFFE98A : 0xFF8A8AA0, buf);
     }
+    if (frames < 10 * 3600)
+        tx_center((int)H - 78, 2, 0xFFFFD34E, "Evoluções liberadas após 10 minutos");
+    else
+        tx_center((int)H - 78, 2, 0xFFFFD34E, "Arma nível 8 + passivo compatível + baú");
     tx_center((int)H - 50, 2, 0xFFA0A0B8, "Direcional: escolher   A: confirmar");
 }
 
@@ -2157,7 +2359,7 @@ static void render_title(void)
             tx_center(552, 3, 0xFF7FF0FF, "Pressione START");
         tx_center(610, 2, 0xFFA0A0B8, "Esquerda/direita: personagem   A: entrar   B: sair da fila");
         tx_center(650, 2, 0xFFA0A0B8, "As armas atacam sozinhas. Colete gemas e suba de nível.");
-        tx_center(690, 2, 0xFFA0A0B8, "Analógico: mover   START: pausar   BACK: sair   Frango revive aliados");
+        tx_center(690, 2, 0xFFA0A0B8, "Analógico: mover   START: pausar   BACK: mapa   Frango revive aliados");
         return;
     }
     for (int i = 0; i < MAX_PLAYERS; i++) {
@@ -2177,7 +2379,7 @@ static void render_title(void)
         tx_center(510, 3, 0xFF7FF0FF, "Pressione START");
     tx_center(590, 2, 0xFFA0A0B8, "Analógico esquerdo: mover   A: entrar   B: sair da fila");
     tx_center(630, 2, 0xFFA0A0B8, "As armas atacam sozinhas. Colete gemas e suba de nível.");
-    tx_center(670, 2, 0xFFA0A0B8, "START: pausar   BACK: sair   Frango revive aliados");
+    tx_center(670, 2, 0xFFA0A0B8, "START: pausar   BACK: mapa   Frango revive aliados");
 }
 
 static void draw_menu_button(float x, float y, float w, float h, const char *label, bool selected)
@@ -2270,6 +2472,19 @@ static void render_online(void)
     }
 }
 
+static void render_map_overlay(void)
+{
+    if (map_ready)
+        spr_draw_in(&map_tex, MAP_W, MAP_H, 0, 0, MAP_W, MAP_H, 0.0f, 0.0f, (float)W, (float)H, false, 0xFFFFFFFFu);
+    else { draw_dim(0xE0000000u); tx_center((int)H/2, 3, 0xFFFFFFFFu, "MAPA NAO CARREGADO"); }
+    // Marcador aproximado da posicao do grupo no mapa completo.
+    const float px = ((cam_x + MAP_WORLD_W * 0.5f) / MAP_WORLD_W) * (float)W;
+    const float py = ((cam_y + MAP_WORLD_H * 0.5f) / MAP_WORLD_H) * (float)H;
+    spr_rect(px - 7.0f, py - 7.0f, 14.0f, 14.0f, 0xFFFF3030u);
+    tx_center(24, 2, 0xFFFFFFFFu, "MAD FOREST - MAPA COMPLETO");
+    tx_center((int)H - 34, 2, 0xFFFFFFFFu, "BACK: VOLTAR AO JOGO");
+}
+
 static void render(void)
 {
     char buf[120];
@@ -2285,14 +2500,33 @@ static void render(void)
         render_title();
         return;
     }
+    if (state == ST_PLAY && map_open) { render_map_overlay(); return; }
     draw_world();
     draw_hud();
     if (state == ST_LEVELUP) {
         draw_levelup();
     } else if (state == ST_PAUSE) {
-        draw_dim(0xB0000000);
-        tx_center(240, 8, 0xFFFFFFFF, "PAUSA");
-        tx_center(420, 3, 0xFFA0A0B8, "START: continuar   BACK: sair");
+        const float sx = (float)W / 1280.0f;
+        const float sy = (float)H / 720.0f;
+        draw_dim(0x90000000u);
+        // Painel ornamentado sobre o quadro real da partida.
+        spr_rect(350.0f*sx, 112.0f*sy, 580.0f*sx, 496.0f*sy, 0xFF8A4A16u);
+        spr_rect(355.0f*sx, 117.0f*sy, 570.0f*sx, 486.0f*sy, 0xFFFFD45Au);
+        spr_rect(363.0f*sx, 125.0f*sy, 554.0f*sx, 470.0f*sy, 0xF00D1020u);
+        spr_rect(382.0f*sx, 145.0f*sy, 516.0f*sx, 4.0f*sy, 0xFFFFD45Au);
+        tx_center(158, 5, 0xFFFFE58Au, pause_settings ? "CONFIGURACOES" : "PAUSADO");
+        if (pause_settings) {
+            tx_center(290, 3, 0xFFFFFFFFu, "CONTROLES");
+            tx_center(355, 2, 0xFFFFD98Au, "DIRECIONAL / ANALOGICO: mover");
+            tx_center(405, 2, 0xFFFFD98Au, "A: selecionar   B: voltar");
+            tx_center(510, 2, 0xFFE5D6B8u, "START ou B: retornar");
+        } else {
+            draw_menu_button(430.0f*sx, 238.0f*sy, 420.0f*sx, 72.0f*sy, "CONTINUAR", pause_sel == 0);
+            draw_menu_button(430.0f*sx, 337.0f*sy, 420.0f*sx, 72.0f*sy, "CONFIGURACOES", pause_sel == 1);
+            draw_menu_button(430.0f*sx, 436.0f*sy, 420.0f*sx, 72.0f*sy, "SAIR", pause_sel == 2);
+            tx_center(555, 2, 0xFFE5D6B8u, "DIRECIONAL: mover   A: selecionar");
+            tx_center(590, 2, 0xFFE5D6B8u, "B / START: continuar");
+        }
     } else if (state == ST_OVER || state == ST_WIN) {
         const int secs = frames / 60;
         draw_dim(0xB0000000);
@@ -2419,6 +2653,7 @@ int main(void)
 
     (void)xsdk_text_open();
     (void)sprites_open();
+    (void)map_open_texture();
     title_open();
     if (!ttl.ready)
         state = ST_TITLE;
@@ -2432,6 +2667,7 @@ int main(void)
     music_stop(feeder, loader);
     (void)xsdk_gpu_wait(xsdk_gpu_fence(), 1000);
     title_close();
+    map_close_texture();
     sprites_close();
     (void)xsdk_text_close();
 
