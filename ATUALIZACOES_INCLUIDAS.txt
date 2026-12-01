@@ -1,0 +1,19 @@
+SURVIVORS 360 — PACOTE CONSOLIDADO DE ATUALIZACOES
+
+Este pacote reune a versao mais recente do projeto localizada no historico.
+
+INCLUIDO NO CODIGO/RECURSOS:
+- Base do jogo Survivors 360 e recursos de sprites/atlas.
+- Mapa Mad Forest ampliado, com camera acompanhando o jogador.
+- Tecla BACK para abrir/fechar o mapa.
+- Tecla START para pausar; menu Continuar, Configuracoes e Sair.
+- Inimigos, chefes e cronograma de ondas de 00:00 a 30:00, incluindo a Morte Vermelha.
+- 8 armas: Varinha Magica, Facas, Livro Sagrado, Alho, Relampago, Fogo, Pentagrama e Chicote.
+- 11 passivas: Espinafre, Asas, Ima, Coracao Vazio, Tomo Rapido, Coracao Vital, Candelabrador, Braceadeira, Feitico, Duplicador e Coroa.
+- Sistema de evolucao: arma no nivel 8 + passivo compativel + bau depois de 10 minutos.
+- Scripts, CMake e workflow do GitHub Actions para tentar gerar o XEX.
+
+IMPORTANTE:
+Este ZIP e o PROJETO-FONTE, nao um default.xex pronto. O workflow de compilacao esta configurado, mas o pacote nao foi compilado nem testado em um Xbox 360. A tela de configuracoes/conquistas do menu principal ainda pode estar marcada como 'Em breve'.
+
+Para gerar o XEX, siga o README.txt dentro da pasta survivors360 e use o GitHub Actions com o ambiente XSDK adequado.
