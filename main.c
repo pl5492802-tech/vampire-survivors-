@@ -39,6 +39,7 @@ enum {
 #define BTN_BACK 0x0020u
 #define BTN_CONFIRM 0x1000u
 #define BTN_B 0x2000u
+#define BTN_Y 0x8000u
 
 #define MAX_PLAYERS 4
 #define MUSIC_PATH "game:/music.raw"
@@ -46,6 +47,8 @@ enum {
 #define SPRITES_PATH "game:/sprites.raw"
 #define TITLE_PATH "game:/title.raw"
 #define MAP_PATH "game:/mapa.raw"
+#define SAVE_PATH "game:/save.dat"
+#define AUTOSAVE_FRAMES (60 * 20) // salva sozinho a cada 20 s de jogo
 #define MAP_W 3344
 #define MAP_H 1882
 #define MAP_WORLD_W 5000.0f
@@ -183,6 +186,7 @@ typedef struct {
     int wl[NUM_WEAPONS];
     int pl[NUM_PASSIVES];
     uint8_t evolved[NUM_WEAPONS];
+    int coins;
     int cd[NUM_WEAPONS];
     float orbit;
     int pending;
@@ -228,6 +232,12 @@ static int opt_sel;
 
 static uint32_t rng_state = 2463534242u;
 
+// Salvamento automatico (ver a secao "salvamento automatico" mais abaixo).
+static bool save_valid;     // existe um save valido em SAVE_PATH
+static bool save_fail;      // a ultima tentativa de gravar falhou
+static int save_toast;      // frames restantes do aviso "Jogo salvo"
+static int autosave_timer;  // frames ate o proximo autosave
+
 static uint32_t rnd32(void)
 {
     uint32_t x = rng_state;
@@ -260,6 +270,8 @@ static float fsqrt(float v)
 }
 
 #include "colisao.h"
+static int8_t en_side[1024];
+static uint8_t en_free[1024];
 
 static float cos_t(int a)
 {
@@ -367,12 +379,23 @@ static void draw_dim(uint32_t alpha_argb)
 }
 
 // ---------------------------------------------------------------- sprites
-// Atlas de 1024x1424 (game:/sprites.raw, 0xAARRGGBB big-endian): 12 herois x 6 quadros de 80x80 (12 por linha, de y=0)
+// Atlas de 1024x2224 (game:/sprites.raw, pixels 0xAARRGGBB gravados em little-endian, ou seja, bytes B,G,R,A): 12 herois x 6 quadros de 80x80 (12 por linha, de y=0)
 // e, a partir de y=512, 12 retratos de 128x128 (8 por linha). Sem o arquivo, os herois voltam a ser glifos.
 
 enum {
     SPR_AW = 1024,
-    SPR_AH = 1584,
+    SPR_AH = 2224,
+    SPR_BIBLE_Y = 1936,
+    SPR_BIBLE = 96,
+    SPR_BIBLE_PER_ROW = 10,
+    SPR_BIBLE_FRAMES = 24,
+    SPR_HUD_Y = 1808,
+    HUD_W = 526,
+    HUD_H = 135,
+    SPR_ITEM = 64,
+    SPR_ITEM_Y = 1744,
+    SPR_ICON = 80,
+    SPR_ICON_Y = 1584,
     SPR_CELL = 80,
     SPR_FRAMES = 6,
     SPR_PORT = 128,
@@ -589,6 +612,29 @@ static void spr_draw(int sx, int sy, int sw, int sh, float dx, float dy, float d
 static void spr_rect(float x, float y, float w, float h, uint32_t argb)
 {
     spr_draw(1012, 752, 1, 1, x, y, w, h, false, argb);
+}
+
+// Icones 80x80 (atlas, y=1584, 12 por linha): 0-7 armas, 8-18 passivos, 19 frango.
+// Itens do chao (atlas y=1744, 64x64): 0 gema verde, 1 azul, 2 vermelha, 3 frango, 4 moeda.
+static void spr_item(int idx, float cx, float cy, float size)
+{
+    spr_draw(idx * SPR_ITEM, SPR_ITEM_Y, SPR_ITEM, SPR_ITEM, cx - size / 2.0f, cy - size / 2.0f, size, size, false, 0xFFFFFFFFu);
+}
+
+// Livro Sagrado (atlas y=1936, 24 quadros de 96x96, 10 por linha): fechado -> gira -> abre.
+static void spr_bible(int frame, float cx, float cy, float size)
+{
+    const int col = frame % SPR_BIBLE_PER_ROW;
+    const int row = frame / SPR_BIBLE_PER_ROW;
+    spr_draw(col * SPR_BIBLE, SPR_BIBLE_Y + row * SPR_BIBLE, SPR_BIBLE, SPR_BIBLE,
+             cx - size / 2.0f, cy - size / 2.0f, size, size, false, 0xFFFFFFFFu);
+}
+
+static void spr_icon(int idx, float x, float y, float size, uint32_t argb)
+{
+    if (!spr.ready)
+        return;
+    spr_draw((idx % 12) * SPR_ICON, SPR_ICON_Y + (idx / 12) * SPR_ICON, SPR_ICON, SPR_ICON, x, y, size, size, false, argb);
 }
 
 enum { TITLE_W = 1280, TITLE_H = 736 };
@@ -990,6 +1036,7 @@ static void reset_game(void)
     spawn_timer = 30;
     boss_spawned = false;
     spawn_radius = fsqrt((float)W * (float)W / 4.0f + (float)H * (float)H / 4.0f) + 60.0f;
+    autosave_timer = AUTOSAVE_FRAMES;
     update_camera();
 }
 
@@ -1038,7 +1085,18 @@ static void kill_enemy(int i)
     const int who = nearest_player(e->x, e->y);
     e->alive = 0;
     kills++;
-    drop_gem(e->x, e->y, d->xp, 0, who);
+    // Gema de XP: verde (1 XP) comum, azul (2 XP) rara, vermelha (5 XP) lendaria.
+    // Base 80% / 17% / 3%; as raras ficam mais comuns conforme a dificuldade (minutos de jogo).
+    // Inimigos grandes e o chefe continuam largando o XP alto deles (gema vermelha).
+    int gem_xp = d->xp;
+    if (e->type < 4) {
+        const int minute = frames / 3600;
+        const int red = 30 + minute * 3;            // por mil: 3% -> ~12% aos 30 min
+        const int blue = 170 + minute * 6;          // por mil: 17% -> ~35% aos 30 min
+        const int roll = rnd(1000);
+        gem_xp = roll < red ? 5 : (roll < red + blue ? 2 : 1);
+    }
+    drop_gem(e->x, e->y, gem_xp, 0, who);
     if (e->type == 4 && rnd(100) < 18)
         drop_gem(e->x + 14.0f, e->y, 0, 2, who);
     else if (e->type == 4 && rnd(100) < 28)
@@ -1432,8 +1490,30 @@ static void update_enemies(void)
             e->y += dx * w;
         }
         // Inimigos de chao (zumbi, esqueleto, grande) batem nas paredes/arvores; morcego e fantasma voam.
-        if (e->type == 0 || e->type == 2 || e->type == 4)
+        if (e->type == 0 || e->type == 2 || e->type == 4) {
+            const float ox = e->x, oy = e->y;
             col_objects(&e->x, &e->y, d->radius * 0.6f);
+            const float qx = e->x - ox, qy = e->y - oy;
+            const float ql = qx * qx + qy * qy;
+            if (ql > 0.0004f) {
+                // Bateu num obstaculo: contorna pela lateral em vez de ficar preso
+                // (preso longe do jogador, ele seria teletransportado e pareceria sumir).
+                // O lado escolhido fica fixo ate passar do obstaculo.
+                const float inv = 1.0f / fsqrt(ql);
+                float tx = -qy * inv, ty = qx * inv;
+                if (en_side[i] == 0) {
+                    const float side = tx * dx + ty * dy;
+                    en_side[i] = side < -0.15f ? -1 : (side > 0.15f ? 1 : ((i & 1) ? 1 : -1));
+                }
+                en_free[i] = 0;
+                if (en_side[i] < 0) { tx = -tx; ty = -ty; }
+                e->x += tx * sp * 1.2f;
+                e->y += ty * sp * 1.2f;
+                col_objects(&e->x, &e->y, d->radius * 0.6f);
+            } else if (en_side[i] != 0 && ++en_free[i] > 25) {
+                en_side[i] = 0;
+            }
+        }
         // Dano de contato em qualquer jogador encostado.
         const float rr = d->radius + 12.0f;
         for (int k = 0; k < MAX_PLAYERS; k++) {
@@ -1518,6 +1598,7 @@ static void update_gems(void)
             if (g->kind == 0) {
                 p->xp += g->val;
             } else if (g->kind == 2) {
+                p->coins++;
                 const int evolved_weapon = evolve_one(p);
                 if (evolved_weapon == 0) {
                     p->hp += 35;
@@ -1539,15 +1620,19 @@ static void build_options(const Player *p)
 {
     int cand[NUM_WEAPONS + NUM_PASSIVES + 1][2];
     int count = 0;
+    // Limites do inventario: no maximo 6 armas e 6 passivas (1 slot cada).
+    int n_weap = 0, n_pass = 0;
+    for (int i = 0; i < NUM_WEAPONS; i++) n_weap += p->wl[i] > 0;
+    for (int i = 0; i < NUM_PASSIVES; i++) n_pass += p->pl[i] > 0;
     for (int i = 0; i < NUM_WEAPONS; i++) {
-        if (p->wl[i] < MAX_WEAPON_LEVEL) {
+        if (p->wl[i] < MAX_WEAPON_LEVEL && (n_weap < 6 || p->wl[i] > 0)) {
             cand[count][0] = 0;
             cand[count][1] = i;
             count++;
         }
     }
     for (int i = 0; i < NUM_PASSIVES; i++) {
-        if (p->pl[i] < MAX_PASSIVE_LEVEL) {
+        if (p->pl[i] < MAX_PASSIVE_LEVEL && (n_pass < 6 || p->pl[i] > 0)) {
             cand[count][0] = 1;
             cand[count][1] = i;
             count++;
@@ -1589,6 +1674,177 @@ static void apply_option(Player *p, int k)
         if (p->hp > p->maxhp)
             p->hp = p->maxhp;
     }
+}
+
+// ---------------------------------------------------------------- salvamento automatico
+// O jogo grava a partida em game:/save.dat: a cada AUTOSAVE_FRAMES, ao pausar e ao sair com BACK.
+// O arquivo tem um cabecalho (magia, versao, tamanhos das structs, checksum) e depois uma copia
+// binaria do estado. Se qualquer coisa nao bater (arquivo cortado, versao nova do jogo), o save e ignorado.
+// O save e apagado ao morrer ou vencer. Pelo menu: CONTINUAR; na selecao de heroi: botao Y.
+
+#define SAVE_MAGIC 0x53333630u // "S360"
+#define SAVE_VERSION 1u
+
+typedef struct {
+    uint32_t magic, version;
+    uint32_t sz_player, sz_enemy, sz_shot, sz_gem, sz_flash;
+    uint32_t body_size, checksum;
+} SaveHeader;
+
+typedef struct {
+    int frames, kills, spawn_timer, boss_spawned;
+    float spawn_radius;
+    uint32_t rng_state;
+    int joined[MAX_PLAYERS];
+    int hero_pick[MAX_PLAYERS];
+    Player pl[MAX_PLAYERS];
+    Enemy enemies[MAX_ENEMIES];
+    Shot shots[MAX_SHOTS];
+    Gem gems[MAX_GEMS];
+    Flash flashes[MAX_FLASH];
+} SaveBody;
+
+static SaveBody save_buf; // estatico: e grande demais para a pilha
+
+static uint32_t save_checksum(const void *data, size_t n)
+{
+    const uint8_t *p = (const uint8_t *)data;
+    uint32_t h = 2166136261u; // FNV-1a
+    for (size_t i = 0; i < n; i++) {
+        h ^= p[i];
+        h *= 16777619u;
+    }
+    return h;
+}
+
+static void save_make_header(SaveHeader *h)
+{
+    memset(h, 0, sizeof *h);
+    h->magic = SAVE_MAGIC;
+    h->version = SAVE_VERSION;
+    h->sz_player = (uint32_t)sizeof(Player);
+    h->sz_enemy = (uint32_t)sizeof(Enemy);
+    h->sz_shot = (uint32_t)sizeof(Shot);
+    h->sz_gem = (uint32_t)sizeof(Gem);
+    h->sz_flash = (uint32_t)sizeof(Flash);
+    h->body_size = (uint32_t)sizeof(SaveBody);
+}
+
+// Le e valida o arquivo; deixa o conteudo em save_buf.
+static bool save_read(void)
+{
+    FILE *f = fopen(SAVE_PATH, "rb");
+    if (!f) {
+        save_valid = false;
+        return false;
+    }
+    SaveHeader h, want;
+    bool ok = fread(&h, sizeof h, 1, f) == 1;
+    save_make_header(&want);
+    if (ok) {
+        want.checksum = h.checksum; // o checksum e o unico campo que nao conhecemos antes de ler
+        ok = memcmp(&h, &want, sizeof h) == 0;
+    }
+    if (ok)
+        ok = fread(&save_buf, sizeof save_buf, 1, f) == 1;
+    fclose(f);
+    if (ok)
+        ok = save_checksum(&save_buf, sizeof save_buf) == h.checksum;
+    if (ok)
+        ok = save_buf.frames >= 0 && save_buf.frames < BOSS_TIME + 60 * 60 * 10;
+    save_valid = ok;
+    return ok;
+}
+
+static bool save_game(void)
+{
+    memset(&save_buf, 0, sizeof save_buf);
+    save_buf.frames = frames;
+    save_buf.kills = kills;
+    save_buf.spawn_timer = spawn_timer;
+    save_buf.boss_spawned = boss_spawned ? 1 : 0;
+    save_buf.spawn_radius = spawn_radius;
+    save_buf.rng_state = rng_state;
+    for (int i = 0; i < MAX_PLAYERS; i++) {
+        save_buf.joined[i] = joined[i] ? 1 : 0;
+        save_buf.hero_pick[i] = hero_pick[i];
+    }
+    memcpy(save_buf.pl, Pl, sizeof Pl);
+    memcpy(save_buf.enemies, enemies, sizeof enemies);
+    memcpy(save_buf.shots, shots, sizeof shots);
+    memcpy(save_buf.gems, gems, sizeof gems);
+    memcpy(save_buf.flashes, flashes, sizeof flashes);
+
+    SaveHeader h;
+    save_make_header(&h);
+    h.checksum = save_checksum(&save_buf, sizeof save_buf);
+
+    bool ok = false;
+    FILE *f = fopen(SAVE_PATH, "wb");
+    if (f) {
+        ok = fwrite(&h, sizeof h, 1, f) == 1 && fwrite(&save_buf, sizeof save_buf, 1, f) == 1;
+        if (fclose(f) != 0)
+            ok = false;
+    }
+    if (!ok)
+        xsdk_log_write("survivors: falha ao gravar " SAVE_PATH);
+    save_valid = ok;
+    save_fail = !ok;
+    save_toast = 120;
+    autosave_timer = AUTOSAVE_FRAMES;
+    return ok;
+}
+
+// Invalida o save (arquivo vazio) quando a partida acaba.
+static void save_clear(void)
+{
+    FILE *f = fopen(SAVE_PATH, "wb");
+    if (f)
+        fclose(f);
+    save_valid = false;
+}
+
+// Carrega o save e entra na partida. Devolve false se nao houver save utilizavel.
+static bool save_load_game(void)
+{
+    if (!save_read())
+        return false;
+    const SaveBody *b = &save_buf;
+    map_open = false;
+    frames = b->frames;
+    kills = b->kills;
+    spawn_timer = b->spawn_timer;
+    boss_spawned = b->boss_spawned != 0;
+    spawn_radius = b->spawn_radius;
+    rng_state = b->rng_state ? b->rng_state : 2463534242u;
+    for (int i = 0; i < MAX_PLAYERS; i++) {
+        joined[i] = b->joined[i] != 0;
+        hero_pick[i] = b->hero_pick[i] >= 0 && b->hero_pick[i] < NUM_HEROES ? b->hero_pick[i] : i;
+    }
+    memcpy(Pl, b->pl, sizeof Pl);
+    memcpy(enemies, b->enemies, sizeof enemies);
+    memcpy(shots, b->shots, sizeof shots);
+    memcpy(gems, b->gems, sizeof gems);
+    memcpy(flashes, b->flashes, sizeof flashes);
+    if (count_alive() == 0) { // save de uma partida ja perdida
+        save_clear();
+        reset_game();
+        return false;
+    }
+    update_camera();
+    autosave_timer = AUTOSAVE_FRAMES;
+    save_toast = 0;
+    state = ST_PLAY;
+    // Se o save foi feito no meio da escolha de nivel, volta para ela.
+    for (int i = 0; i < MAX_PLAYERS; i++) {
+        if (Pl[i].active && Pl[i].pending > 0) {
+            lu_player = i;
+            build_options(&Pl[i]);
+            state = ST_LEVELUP;
+            break;
+        }
+    }
+    return true;
 }
 
 static void update_play(const Pad *pads)
@@ -1872,12 +2128,20 @@ static void step(const Pad *pads)
     case ST_MENU:
         if (menu_msg > 0)
             menu_msg--;
-        if (any_pressed(pads, BTN_UP))
-            menu_sel = (menu_sel + 4) % 5;
-        if (any_pressed(pads, BTN_DOWN))
-            menu_sel = (menu_sel + 1) % 5;
+        {
+            const int n_items = save_valid ? 6 : 5; // 5 = CONTINUAR (so com save)
+            if (menu_sel >= n_items)
+                menu_sel = 0;
+            if (any_pressed(pads, BTN_UP))
+                menu_sel = (menu_sel + n_items - 1) % n_items;
+            if (any_pressed(pads, BTN_DOWN))
+                menu_sel = (menu_sel + 1) % n_items;
+        }
         if (any_pressed(pads, BTN_CONFIRM) || any_pressed(pads, BTN_START)) {
-            if (menu_sel == 0)
+            if (menu_sel == 5) {
+                if (!save_load_game())
+                    menu_sel = 0;
+            } else if (menu_sel == 0)
                 state = ST_TITLE;
             else if (menu_sel == 1) {
                 online_sel = 0;
@@ -1939,6 +2203,8 @@ static void step(const Pad *pads)
                 hero_pick[i] = (hero_pick[i] + 6) % NUM_HEROES;
             if (pads[i].pressed & BTN_UP)
                 hero_pick[i] = (hero_pick[i] + NUM_HEROES - 6) % NUM_HEROES;
+            if ((pads[i].pressed & BTN_Y) && save_valid && save_load_game())
+                return;
             if (pads[i].pressed & BTN_CONFIRM)
                 joined[i] = true;
             if ((pads[i].pressed & BTN_B) && i > 0)
@@ -1974,6 +2240,7 @@ static void step(const Pad *pads)
             pause_sel = 0;
             pause_settings = false;
             state = ST_PAUSE;
+            save_game(); // pausar tambem salva
             break;
         }
         // Entrar no meio da partida: A em um controle que ainda nao joga.
@@ -1985,6 +2252,10 @@ static void step(const Pad *pads)
             Pl[i].hero = (uint8_t)hero_pick[i];
         }
         update_play(pads);
+        if (save_toast > 0)
+            save_toast--;
+        if (state == ST_PLAY && --autosave_timer <= 0)
+            save_game();
         break;
     case ST_LEVELUP: {
         const Pad *mp = menu_pad(pads, lu_player);
@@ -2047,6 +2318,8 @@ static void step(const Pad *pads)
         break;
     case ST_OVER:
     case ST_WIN:
+        if (save_valid)
+            save_clear();
         if (any_pressed(pads, BTN_CONFIRM)) {
             reset_game();
             state = ST_PLAY;
@@ -2104,26 +2377,60 @@ static void draw_world(void)
         if (!g->alive)
             continue;
         if (g->kind == 1) {
-            glyph_at(g->x + cx, g->y + cy, 2, 0xFFFF5A7A, "+");
+            if (spr.ready) spr_item(3, g->x + cx, g->y + cy, 40.0f);
+            else glyph_at(g->x + cx, g->y + cy, 2, 0xFFFF5A7A, "+");
             continue;
         }
         if (g->kind == 2) {
-            glyph_at(g->x + cx, g->y + cy, 3, 0xFFFFD34E, "▣");
+            if (spr.ready) spr_item(4, g->x + cx, g->y + cy, 36.0f);
+            else glyph_at(g->x + cx, g->y + cy, 3, 0xFFFFD34E, "▣");
             continue;
         }
-        const uint32_t col = g->val >= 10 ? 0xFFFF4F4F : (g->val >= 3 ? 0xFF4FFFE0 : 0xFF4F9BFF);
+        if (spr.ready) {
+            const int tier = g->val >= 5 ? 2 : (g->val >= 2 ? 1 : 0);
+            spr_item(tier, g->x + cx, g->y + cy, 30.0f);
+            continue;
+        }
+        const uint32_t col = g->val >= 5 ? 0xFFFF4F4F : (g->val >= 2 ? 0xFF4F9BFF : 0xFF40E040);
         glyph_at(g->x + cx, g->y + cy, 1, col, "\xE2\x97\x86");
     }
 
-    // Alho: anel de pontos de cada jogador
+    // Alho: tres linhas concentricas douradas, com distorcao organica animada.
+    // O efeito e desenhado atras do personagem e nao possui sprite no centro.
     for (int pi = 0; pi < MAX_PLAYERS; pi++) {
         const Player *p = &Pl[pi];
         if (!is_alive(p) || p->wl[3] <= 0)
             continue;
-        const float radius = area_of(p, 55.0f + (float)p->wl[3] * 10.0f);
-        for (int k = 0; k < 20; k++) {
-            const int a = k * 128 / 20 + frames / 3;
-            glyph_at(p->x + cx + cos_t(a) * radius, p->y + cy + sin_t(a) * radius, 2, 0xFFE8FFD0, ".");
+
+        const int level = p->wl[3] > MAX_WEAPON_LEVEL ? MAX_WEAPON_LEVEL : p->wl[3];
+        const bool evolved = p->evolved[3] != 0;
+        const float radius = area_of(p, 55.0f + (float)level * 10.0f + (evolved ? 18.0f : 0.0f));
+        const float wobble = 2.2f + (float)level * 0.42f;
+        const float ring_scale[3] = { 0.64f, 0.82f, 1.0f };
+
+        for (int ring = 0; ring < 3; ring++) {
+            for (int k = 0; k < 40; k++) {
+                const int a = k * 128 / 40;
+                const int wave_a = k * 3 + frames * (2 + ring) + ring * 17;
+                const int wave_b = k * 5 - frames * (2 + ring) + 31;
+                const float distortion = cos_t(wave_a) * wobble + sin_t(wave_b) * wobble * 0.42f;
+                const float pulse = sin_t(frames * 2 + ring * 19) * 1.4f;
+                const float r = radius * ring_scale[ring] + distortion + pulse;
+                const float x = p->x + cx + cos_t(a + frames / 5 + ring * 3) * r;
+                const float y = p->y + cy + sin_t(a + frames / 5 + ring * 3) * r;
+
+                uint32_t color;
+                if (evolved) {
+                    // Evolucao: ouro envelhecido e brilho contido.
+                    color = ring == 2 ? 0xBFAF852Fu : 0xA8D6A43Bu;
+                } else if (level >= 7) {
+                    // Penultimo e ultimo nivel ficam menos luminosos.
+                    color = ring == 2 ? 0xC9E6B83Fu : 0xB8C99B32u;
+                } else {
+                    color = ring == 2 ? 0xEFFFCE45u : (ring == 1 ? 0xDDE9B83Bu : 0xBFD39A2Fu);
+                }
+                glyph_at(x, y, 1, color, ".");
+            }
         }
     }
 
@@ -2211,7 +2518,16 @@ static void draw_world(void)
         const float radius = area_of(p, 70.0f + (float)lvl * 4.0f);
         for (int b = 0; b < n; b++) {
             const int a = (int)p->orbit + b * 128 / n;
-            glyph_at(p->x + cx + cos_t(a) * radius, p->y + cy + sin_t(a) * radius, 2, 0xFF4FA3FF, "\xE2\x96\xA0");
+            const float bsx = p->x + cx + cos_t(a) * radius;
+            const float bsy = p->y + cy + sin_t(a) * radius;
+            if (spr.ready) {
+                // Animacao vai e volta (fechado -> abre -> fecha), cada livro defasado dos outros.
+                const int period = 2 * (SPR_BIBLE_FRAMES - 1);
+                const int ph = (frames / 4 + b * 7) % period;
+                spr_bible(ph < SPR_BIBLE_FRAMES ? ph : period - ph, bsx, bsy, 80.0f);
+            } else {
+                glyph_at(bsx, bsy, 2, 0xFF4FA3FF, "\xE2\x96\xA0");
+            }
         }
     }
 
@@ -2255,6 +2571,50 @@ static void draw_world(void)
     }
 }
 
+// Inventario: linha de cima = armas, linha de baixo = passivas (6 slots cada) + painel LV/moedas/abates.
+static void draw_inventory(const Player *p, float x, float y)
+{
+    char buf[32];
+    spr_draw(0, SPR_HUD_Y, 398, 127, x, y, 398.0f, 127.0f, false, 0xFFFFFFFFu);
+    spr_draw(400, SPR_HUD_Y, 128, 108, x + 398.0f, y + 10.0f, 128.0f, 108.0f, false, 0xFFFFFFFFu);
+    int n = 0;
+    for (int i = 0; i < NUM_WEAPONS && n < 6; i++) {
+        if (p->wl[i] <= 0)
+            continue;
+        const float cx = x + 38.0f + 60.5f * (float)n, cy = y + 35.0f;
+        spr_icon(i, cx - 23.0f, cy - 23.0f, 46.0f, 0xFFFFFFFFu);
+        if (p->evolved[i]) snprintf(buf, sizeof buf, "EVO");
+        else snprintf(buf, sizeof buf, "%d", p->wl[i]);
+        tx((int)cx + 4, (int)cy + 12, 1, p->evolved[i] ? 0xFFFFD34E : 0xFFFFFFFF, buf);
+        n++;
+    }
+    n = 0;
+    for (int i = 0; i < NUM_PASSIVES && n < 6; i++) {
+        if (p->pl[i] <= 0)
+            continue;
+        const float cx = x + 38.0f + 60.5f * (float)n, cy = y + 92.0f;
+        spr_icon(8 + i, cx - 23.0f, cy - 23.0f, 46.0f, 0xFFFFFFFFu);
+        snprintf(buf, sizeof buf, "%d", p->pl[i]);
+        tx((int)cx + 12, (int)cy + 12, 1, 0xFFFFFFFF, buf);
+        n++;
+    }
+    snprintf(buf, sizeof buf, "LV %d", p->level);
+    tx((int)(x + 398.0f + 16.0f), (int)(y + 10.0f + 9.0f), 2, 0xFFFFFFFF, buf);
+    snprintf(buf, sizeof buf, "%d", p->coins);
+    tx((int)(x + 398.0f + 58.0f), (int)(y + 10.0f + 46.0f), 2, 0xFFFFD34E, buf);
+    snprintf(buf, sizeof buf, "%d", kills);
+    tx((int)(x + 398.0f + 58.0f), (int)(y + 10.0f + 80.0f), 2, 0xFFFFFFFF, buf);
+}
+static void draw_hud_inventories(float y_top)
+{
+    for (int i = 0; i < MAX_PLAYERS; i++) {
+        if (!Pl[i].active)
+            continue;
+        const float x = (i & 1) ? (float)W - (float)HUD_W - 12.0f : 12.0f;
+        const float y = y_top + (float)(i / 2) * ((float)HUD_H + 4.0f);
+        draw_inventory(&Pl[i], x, y);
+    }
+}
 static void draw_hud_solo(const Player *p)
 {
     char buf[200];
@@ -2262,9 +2622,14 @@ static void draw_hud_solo(const Player *p)
     const int need = xp_needed(p->level);
     draw_bar(0, 0, 1, cells, p->xp * cells / need, 0xFF3F7FFF, 0xFF16162A);
 
-    snprintf(buf, sizeof buf, "Nível %d   Vida %d/%d", p->level, p->hp, p->maxhp);
-    tx(10, 26, 2, 0xFFFFFFFF, buf);
+    if (spr.ready)
+        snprintf(buf, sizeof buf, "Vida %d/%d", p->hp, p->maxhp);
+    else
+        snprintf(buf, sizeof buf, "Nível %d   Vida %d/%d", p->level, p->hp, p->maxhp);
+    tx(10, spr.ready ? 24 + HUD_H : 26, 2, 0xFFFFFFFF, buf);
 
+    if (spr.ready)
+        return; // com sprites, o inventario (draw_inventory) mostra armas e passivas
     int n = 0;
     buf[0] = 0;
     for (int i = 0; i < NUM_WEAPONS; i++)
@@ -2342,8 +2707,13 @@ static void draw_hud(void)
     snprintf(buf, sizeof buf, "%02d:%02d", secs / 60, secs % 60);
     tx_center(24, 3, 0xFFFFFFFF, buf);
 
-    snprintf(buf, sizeof buf, "Abates: %d", kills);
-    tx_right(26, 2, 0xFFFFD23F, buf);
+    if (!spr.ready) {
+        snprintf(buf, sizeof buf, "Abates: %d", kills);
+        tx_right(26, 2, 0xFFFFD23F, buf);
+    }
+
+    if (spr.ready)
+        draw_hud_inventories(count_active() > 1 ? 10.0f : 22.0f);
 
     if (count_active() > 1) {
         draw_hud_coop();
@@ -2355,6 +2725,9 @@ static void draw_hud(void)
 
     if (boss_spawned && frames < BOSS_TIME + 600)
         tx_center(160, 4, 0xFFFF4040, "A MORTE CHEGOU!");
+
+    if (save_toast > 0 || (state == ST_PAUSE && !save_fail))
+        tx_right((int)H - 40, 2, save_fail ? 0xFFFF6060 : 0xFFB0FFB0, save_fail ? "Falha ao salvar" : "Jogo salvo");
 }
 
 static void draw_levelup(void)
@@ -2388,7 +2761,11 @@ static void draw_levelup(void)
             name = PASSIVE_NAME[opt_idx[k]];
         else
             name = "Frango";
-        tx(px + 20, y0 + 6, 3, sel ? 0xFFFFFFFF : 0xFFB0B0C8, name);
+        {
+            const int icon = opt_kind[k] == 0 ? opt_idx[k] : (opt_kind[k] == 1 ? 8 + opt_idx[k] : 19);
+            spr_icon(icon, (float)(px + 14), (float)(y0 + 10), 80.0f, sel ? 0xFFFFFFFFu : 0xFFB4B4B4u);
+        }
+        tx(px + 110, y0 + 6, 3, sel ? 0xFFFFFFFF : 0xFFB0B0C8, name);
         if (opt_kind[k] == 0) {
             const int lvl = p->wl[opt_idx[k]];
             if (lvl == 0)
@@ -2400,7 +2777,7 @@ static void draw_levelup(void)
         } else {
             snprintf(buf, sizeof buf, "Recupera 30 de vida");
         }
-        tx(px + 20, y0 + 70, 2, sel ? 0xFFFFE98A : 0xFF8A8AA0, buf);
+        tx(px + 110, y0 + 70, 2, sel ? 0xFFFFE98A : 0xFF8A8AA0, buf);
     }
     if (frames < 10 * 3600)
         tx_center((int)H - 78, 2, 0xFFFFD34E, "Evoluções liberadas após 10 minutos");
@@ -2465,6 +2842,8 @@ static void render_title(void)
 
     tx_center(612, 2, 0xFFFFD65Au, "J1: direcional escolhe  |  A: confirmar  |  START: iniciar");
     tx_center(646, 2, 0xFFAAB4D0u, "Outros controles: A para entrar  |  B para sair  |  B no J1 para voltar");
+    if (save_valid)
+        tx_center(680, 2, 0xFFB0FFB0u, "Y: continuar o jogo salvo");
 }
 
 static void draw_menu_button(float x, float y, float w, float h, const char *label, bool selected)
@@ -2492,13 +2871,16 @@ static void render_menu(void)
     const float sy = (float)H / 720.0f;
     draw_menu_button(850.0f * sx, 410.0f * sy, 270.0f * sx, 68.0f * sy,
                      "ONLINE", menu_sel == 1);
+    if (save_valid)
+        draw_menu_button(850.0f * sx, 495.0f * sy, 270.0f * sx, 68.0f * sy,
+                         "CONTINUAR", menu_sel == 5);
     // Realce os botoes originais que ja estao desenhados na imagem de fundo.
     {
         static const int BX[5] = { 465, 0, 510, 510, 510 };
         static const int BY[5] = { 295, 0, 417, 503, 588 };
         static const int BW[5] = { 350, 0, 260, 260, 260 };
         static const int BH[5] = { 92, 0, 64, 64, 64 };
-        if (menu_sel != 1) {
+        if (menu_sel != 1 && menu_sel < 5) {
             const float x = BX[menu_sel] * sx, y = BY[menu_sel] * sy;
             const float w = BW[menu_sel] * sx, h = BH[menu_sel] * sy;
             const uint32_t pulse = ((frames / 15) % 2 == 0) ? 0xFFFFE98Au : 0xFFFFFFFFu;
@@ -2691,8 +3073,11 @@ static void run(void)
                 if (pads[i].connected && (pads[i].raw & INPUT_GAMEPAD_BACK))
                     quit = true;
         }
-        if (quit)
+        if (quit) {
+            if (state == ST_PLAY || state == ST_LEVELUP || state == ST_PAUSE)
+                save_game();
             break;
+        }
 
         step(pads);
         if (want_quit)
@@ -2740,6 +3125,7 @@ int main(void)
     (void)sprites_open();
     (void)map_open_texture();
     title_open();
+    (void)save_read();
     if (!ttl.ready)
         state = ST_TITLE;
 
