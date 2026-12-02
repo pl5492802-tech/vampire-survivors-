@@ -116,3 +116,53 @@ CORRECOES DE MONSTROS (spawn e visual)
 - Monstros grandes tambem reaparecem na borda se ficarem a mais de 1500 px; ziguezague leve para nao empilharem no mesmo ponto.
 - Anel de sprites da GPU de 4 para 16 blocos (1024 sprites): evita sprites piscando/sumindo quando ha muitos monstros na tela.
 - Para ajustar a dificuldade: intervalo em update_play (70 - minute*2, minimo 28) e o limite alive_n < 170.
+
+
+ICONES DA TELA DE NIVEL
+- icones.png: 20 icones (grade 5x4). prep_icones.py cola no sprites.raw em y=1584 (celulas 80x80, 12 por linha); o atlas passa a 1024x1744. Rode depois de prep_reaper.py.
+- Ordem: 0-7 armas, 8-18 passivos (mesma ordem do jogo), 19 Frango.
+
+ALHO ANIMADO
+- O Alho agora desenha tres aneis dourados concentricos com distorcao animada (cores mudam no nivel 7+ e na evolucao).
+
+
+GEMAS DE XP
+- Verde (comum): 1 XP, 80%. Azul (rara): 2 XP, 17%. Vermelha (lendaria): 5 XP, 3%.
+- As chances de azul e vermelha sobem com a dificuldade (+0,6% e +0,3% por minuto de jogo).
+- Inimigos grandes e o chefe largam o XP alto deles (gema vermelha).
+- Sprites: gema_verde.png, gemas_vermelha_azul.png, frango_moeda.png; prep_gemas.py cola no sprites.raw em y=1744 (atlas 1024x1808). Rode depois de prep_icones.py.
+- O Frango (cura) e a Moeda (bau/evolucao) usam os sprites novos no chao.
+
+
+INVENTARIO (HUD)
+- Jogador 1 no canto superior esquerdo; jogador 2 no superior direito (3 e 4 aparecem logo abaixo, esquerda/direita).
+- Linha de cima: armas (max. 6). Linha de baixo: passivas (max. 6). Cada item ocupa 1 slot e mostra o nivel (EVO = evoluida).
+- Itens no nivel maximo deixam de ser oferecidos; com 6 armas (ou 6 passivas) so as que ja tem continuam aparecendo na subida de nivel.
+- Painel da direita: LV, moedas (baus/evolucoes coletados) e abates.
+- hud_inventario.png + prep_hud.py colam a moldura no sprites.raw em y=1808 (atlas 1024x1936). Rode depois de prep_gemas.py.
+
+
+SALVAMENTO AUTOMATICO
+- O jogo grava a partida em game:/save.dat (mesma pasta do default.xex): sozinho a cada 20 s de jogo, ao pausar (START) e ao sair com BACK.
+- Aparece "Jogo salvo" no canto inferior direito; se a gravacao falhar (pasta sem permissao de escrita), aparece "Falha ao salvar".
+- Salva tudo da partida: tempo, abates, jogadores (nivel, XP, vida, armas, passivas, evolucoes, moedas), inimigos, gemas, tiros e a posicao de cada um.
+- Para continuar: no menu principal aparece o botao CONTINUAR (so quando existe save); na selecao de heroi, aperte Y.
+- O save e apagado ao morrer ou vencer. Iniciar um JOGAR novo nao apaga o save ate o proximo autosave.
+- Se o arquivo estiver corrompido ou for de outra versao do jogo, ele e ignorado (cabecalho com versao, tamanhos e checksum).
+- Se o save for feito durante a escolha de nivel, ao continuar voltam as opcoes de nivel.
+- save.dat nao precisa ser copiado junto com o jogo; ele e criado na primeira gravacao.
+- Ainda nao foi compilado nem testado em hardware Xbox 360.
+
+
+LIVRO SAGRADO (BIBLIA) ANIMADO
+- biblia.png (imagem 121919.png): 24 quadros do livro vermelho com cruz dourada (fechado, girando, de lado, abrindo, aberto). prep_biblia.py cola os quadros no sprites.raw em y=1936 (celulas 96x96, 10 por linha); o atlas passa a 1024x2224. Rode depois de prep_hud.py.
+- No jogo, os livros que giram ao redor do heroi tocam a animacao fechado -> abre -> fecha em ida e volta, cada livro defasado dos outros. Sem o sprites.raw voltam a ser quadradinhos azuis.
+- O icone da arma na tela de nivel e no inventario (icone 2) agora e o livro fechado vermelho.
+- O dano e o raio de giro nao mudaram; so o visual.
+
+
+CORRECAO: MANTICHANA INVISIVEL (ORDEM DE BYTES DO sprites.raw)
+- A Mantichana (mantichana.png = imagem 121497.png) aparecia invisivel porque a faixa dela (y=1344..1424) estava gravada com os bytes dos pixels em ordem diferente do resto do atlas (A,R,G,B em vez de B,G,R,A). O jogo lia o canal azul como transparencia e o monstro sumia. O Ceifador (y=1504..1584) e as gemas/frango/moeda (y=1744..1808) tinham o mesmo defeito e tambem foram corrigidos.
+- Causa: os scripts prep_*.py gravavam os pixels com a ordem de bytes do computador (little-endian) mas liam como big-endian, entao cada execucao invertia o arquivo inteiro.
+- Agora todo o sprites.raw usa a mesma ordem: cada pixel 0xAARRGGBB gravado em little-endian (bytes B,G,R,A). Os scripts prep_mantichana, prep_venus, prep_reaper, prep_icones, prep_gemas, prep_hud e prep_biblia leem e gravam '<u4', entao rodar de novo nao inverte mais o atlas. Os scripts antigos (morcego, esqueleto, fantasma, vampiro, lobisomem, zumbi, lama, mumia) ainda usam '>u4': nao rode esses em cima do atlas atual sem conferir.
+- Ainda nao foi compilado nem testado em hardware Xbox 360.
