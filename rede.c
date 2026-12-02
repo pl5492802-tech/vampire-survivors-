@@ -30,7 +30,8 @@
 
 enum {
     VERSAO = 1, CAB = 6,                          /* "BKSL", versao, tipo */
-    T_BUSCA = 1, T_ANUNCIO, T_ENTRAR, T_ACEITO, T_RECUSA, T_ACAO, T_ACK, T_PING, T_SAIR,
+    T_BUSCA = 1, T_ANUNCIO, T_ENTRAR, T_ACEITO, T_RECUSA, T_ACAO, T_ACK, T_PING, T_SAIR, T_ENTRADA,
+    IN_ANEL = 256, IN_JANELA = 8, HASH_N = 8,
     MAX_PARTIDAS = 8, RX_ANEL = 32, RX_MAX = 64, FILA = 16, MSG_ANEL = 8,
     /* tempos em quadros (60 por segundo) */
     BUSCA_CADA = 60, PARTIDA_VALE = 240, ENTRAR_CADA = 30, ENTRAR_LIMITE = 300,
@@ -73,6 +74,18 @@ static int fila_ini, fila_n, fila_t;
 static uint16_t tx_seq, rx_esperado;
 static RedeMsg msgs[MSG_ANEL];                    /* jogadas recebidas, em ordem */
 static int msg_ini, msg_n;
+
+/* ---- partida em tempo real: os dois consoles trocam as entradas dos controles, quadro a quadro ---- */
+static int sou_host;
+static int in_ativo;
+static RedeEntrada in_loc[IN_ANEL], in_par[IN_ANEL];
+static uint32_t in_loc_n;                         /* quadros locais ja gerados */
+static uint32_t in_par_n;                         /* quadros do outro ja recebidos, sem falhas */
+static uint32_t in_par_ack;                       /* quantos quadros nossos o outro ja tem */
+typedef struct { uint32_t q, h; int ok; } HashQ;
+static HashQ hash_loc[HASH_N], hash_par[HASH_N];
+static uint32_t hash_ultimo_q, hash_ultimo_h;
+static int hash_tem, desync;
 
 #ifdef REDE_PC
 static int perda_pct;
@@ -474,6 +487,7 @@ static void zerar(void)
     peer_ip = peer_sala = 0;
     peer_porta = 0;
     erro = ERRO_NENHUM;
+    in_ativo = 0;
     leitura = escrita;                                /* joga fora o que sobrou */
     ni_leitura = ni_escrita;
 }
@@ -681,6 +695,7 @@ static void tratar(const Pacote *p)
         if (estado == R_ESPERANDO) {
             peer_ip = p->ip; peer_porta = p->porta;
             seed_jogo = sala_id * 1664525u + 1013904223u + agora;
+            sou_host = 1; in_ativo = 0;
             fila_ini = fila_n = msg_ini = msg_n = 0;
             tx_seq = rx_esperado = 0;
             estado = R_JOGANDO;
@@ -698,6 +713,7 @@ static void tratar(const Pacote *p)
     } else if (tipo == T_ACEITO) {
         if (estado == R_ENTRANDO && do_par(p) && dn >= 8 && g32(d) == peer_sala) {
             seed_jogo = g32(d + 4);
+            sou_host = 0; in_ativo = 0;
             fila_ini = fila_n = msg_ini = msg_n = 0;
             tx_seq = rx_esperado = 0;
             estado = R_JOGANDO;
@@ -726,11 +742,107 @@ static void tratar(const Pacote *p)
             fila_ini = (fila_ini + 1) % FILA;
             if (--fila_n) enviar_cabeca();
         }
+    } else if (tipo == T_ENTRADA) {
+        if (estado != R_JOGANDO || !in_ativo || !do_par(p) || dn < 17) return;
+        uint32_t ack = g32(d), ini = g32(d + 4);
+        int n = d[8];
+        uint32_t hq = g32(d + 9), hh = g32(d + 13);
+        if (n > IN_JANELA || dn < 17 + n * 4) return;
+        if ((int32_t)(ack - in_par_ack) > 0 && (int32_t)(ack - in_loc_n) <= 0) in_par_ack = ack;
+        for (int i = 0; i < n; i++) {
+            uint32_t q = ini + (uint32_t)i;
+            if (q != in_par_n) continue;              /* so aceita o proximo da fila; repetidos e adiantados saem */
+            const uint8_t *e = d + 17 + i * 4;
+            RedeEntrada *r = &in_par[q % IN_ANEL];
+            r->botoes = g16(e); r->lx = (int8_t)e[2]; r->ly = (int8_t)e[3];
+            in_par_n++;
+        }
+        if (hq) {
+            HashQ *h = &hash_par[(hq / 120) % HASH_N];
+            h->q = hq; h->h = hh; h->ok = 1;
+            const HashQ *l = &hash_loc[(hq / 120) % HASH_N];
+            if (l->ok && l->q == hq && l->h != hh) desync = 1;
+        }
     } else if (tipo == T_SAIR) {
         if (estado == R_JOGANDO && do_par(p)) falhar(ERRO_SAIU);
     }
     /* T_PING: so serve para ultimo_rx, la em cima */
 }
+
+/* ---- entradas em tempo real (sem espera: cada pacote repete as entradas que o outro ainda nao confirmou) ---- */
+
+static void enviar_entradas(void)
+{
+    uint8_t b[CAB + 17 + IN_JANELA * 4];
+    int n = cabecalho(b, T_ENTRADA);
+    uint32_t ini = in_par_ack;
+    if (in_loc_n - ini > IN_ANEL - 8) ini = in_loc_n - (IN_ANEL - 8);
+    int cont = (int)(in_loc_n - ini);
+    if (cont > IN_JANELA) cont = IN_JANELA;
+    if (cont < 0) cont = 0;
+    p32(b + n, in_par_n); n += 4;                 /* o que ja temos do outro: ele recomeca dali */
+    p32(b + n, ini); n += 4;
+    b[n++] = (uint8_t)cont;
+    p32(b + n, hash_tem ? hash_ultimo_q : 0); n += 4;
+    p32(b + n, hash_tem ? hash_ultimo_h : 0); n += 4;
+    for (int i = 0; i < cont; i++) {
+        const RedeEntrada *e = &in_loc[(ini + (uint32_t)i) % IN_ANEL];
+        p16(b + n, e->botoes); n += 2;
+        b[n++] = (uint8_t)e->lx; b[n++] = (uint8_t)e->ly;
+    }
+    enviar_par(b, n);
+}
+
+int rede_sou_host(void) { return sou_host; }
+
+void rede_entrada_iniciar(void)
+{
+    in_loc_n = in_par_n = in_par_ack = 0;
+    memset(in_loc, 0, sizeof in_loc);
+    memset(in_par, 0, sizeof in_par);
+    memset(hash_loc, 0, sizeof hash_loc);
+    memset(hash_par, 0, sizeof hash_par);
+    hash_tem = 0; hash_ultimo_q = hash_ultimo_h = 0;
+    desync = 0;
+    in_ativo = estado == R_JOGANDO;
+}
+
+void rede_entrada_parar(void) { in_ativo = 0; }
+
+uint32_t rede_entrada_geradas(void) { return in_loc_n; }
+
+void rede_entrada_gerar(uint16_t botoes, int lx, int ly)
+{
+    if (!in_ativo) return;
+    RedeEntrada *e = &in_loc[in_loc_n % IN_ANEL];
+    e->botoes = botoes; e->lx = (int8_t)lx; e->ly = (int8_t)ly;
+    in_loc_n++;
+}
+
+int rede_entrada_local(uint32_t quadro, RedeEntrada *e)
+{
+    if (!in_ativo || (int32_t)(quadro - in_loc_n) >= 0) return 0;
+    *e = in_loc[quadro % IN_ANEL];
+    return 1;
+}
+
+int rede_entrada_par(uint32_t quadro, RedeEntrada *e)
+{
+    if (!in_ativo || (int32_t)(quadro - in_par_n) >= 0) return 0;
+    *e = in_par[quadro % IN_ANEL];
+    return 1;
+}
+
+void rede_entrada_hash(uint32_t quadro, uint32_t h)
+{
+    HashQ *l = &hash_loc[(quadro / 120) % HASH_N];
+    l->q = quadro; l->h = h; l->ok = 1;
+    hash_ultimo_q = quadro; hash_ultimo_h = h; hash_tem = 1;
+    const HashQ *p = &hash_par[(quadro / 120) % HASH_N];
+    if (p->ok && p->q == quadro && p->h != h) desync = 1;
+}
+
+int rede_entrada_desync(void) { return desync; }
 
 void rede_atualizar(void)
 {
@@ -774,5 +886,6 @@ void rede_atualizar(void)
             enviar_par(b, n);
             t_ping = agora;
         }
+        if (in_ativo && (agora & 1) == 0) enviar_entradas();
     }
 }

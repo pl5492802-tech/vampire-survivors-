@@ -16,6 +16,8 @@ typedef struct {
 } RedePartida;
 
 typedef struct { int tipo, acao, slot; uint32_t seed; } RedeMsg;
+/* uma entrada de controle de um quadro: botoes, e o analogico esquerdo em 8 bits (-128..127) */
+typedef struct { uint16_t botoes; int8_t lx, ly; } RedeEntrada;
 
 int  rede_iniciar(uint16_t porta);                /* abre o socket; 1 se deu certo */
 const char *rede_falha(void);                     /* texto do ultimo erro de rede_iniciar */
@@ -37,6 +39,16 @@ int  rede_erro(void);
 uint32_t rede_seed(void);                         /* a semente da partida, igual nos dois lados */
 int  rede_enviar(int tipo, int acao, int slot, uint32_t seed);   /* entrega garantida e em ordem */
 int  rede_receber(RedeMsg *m);                    /* proxima jogada recebida; 0 se nao ha */
+/* Partida em tempo real (os dois consoles rodam o mesmo jogo, trocando so as entradas dos controles) */
+int  rede_sou_host(void);                         /* 1 = quem criou a sala (J1); 0 = quem entrou (J2) */
+void rede_entrada_iniciar(void);                  /* zera e liga a troca de entradas (estado precisa ser R_JOGANDO) */
+void rede_entrada_parar(void);
+uint32_t rede_entrada_geradas(void);              /* quantos quadros locais ja foram gerados */
+void rede_entrada_gerar(uint16_t botoes, int lx, int ly);   /* gera a entrada do proximo quadro local */
+int  rede_entrada_local(uint32_t quadro, RedeEntrada *e);   /* 1 se esse quadro local ja existe */
+int  rede_entrada_par(uint32_t quadro, RedeEntrada *e);     /* 1 se a entrada do outro para o quadro chegou */
+void rede_entrada_hash(uint32_t quadro, uint32_t h);        /* confere o estado do jogo com o outro lado */
+int  rede_entrada_desync(void);                   /* 1 se os dois jogos divergiram */
 void rede_ip_texto(uint32_t ip, char *saida, size_t n);
 #ifdef REDE_PC
 void rede_teste_perda(int porcento);              /* descarta pacotes de proposito */

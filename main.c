@@ -173,6 +173,22 @@ static int online_page;
 static uint32_t online_code;
 static int online_digits[6] = {1, 0, 0, 0, 0, 0};
 static int online_digit_pos;
+static int online_err;
+
+// Partida online: os dois consoles rodam o mesmo jogo (mesma semente) e trocam so as entradas dos controles.
+// Quem criou a sala e o J1; quem entrou e o J2. A simulacao so avanca quando as entradas dos dois chegaram.
+enum { NET_DELAY = 10 };
+static bool net_on;
+static int net_slot;
+static uint32_t net_frame;
+static uint32_t net_prev[2];
+static int net_stall;
+static int lobby_hero;
+static int peer_hero = -1;
+static bool lobby_ready;
+static bool peer_ready;
+static bool lobby_bad;
+static uint32_t peer_res;
 
 static Enemy enemies[MAX_ENEMIES];
 static Shot shots[MAX_SHOTS];
@@ -1019,6 +1035,8 @@ static void reset_game(void)
     memset(shots, 0, sizeof shots);
     memset(gems, 0, sizeof gems);
     memset(flashes, 0, sizeof flashes);
+    memset(en_side, 0, sizeof en_side);
+    memset(en_free, 0, sizeof en_free);
     memset(Pl, 0, sizeof Pl);
     bool any = false;
     for (int i = 0; i < MAX_PLAYERS; i++)
@@ -1758,6 +1776,8 @@ static bool save_read(void)
 
 static bool save_game(void)
 {
+    if (net_on)
+        return false; // partida online nao grava nem apaga o save da campanha
     memset(&save_buf, 0, sizeof save_buf);
     save_buf.frames = frames;
     save_buf.kills = kills;
@@ -2122,6 +2142,105 @@ static bool any_pressed(const Pad *pads, uint32_t mask)
     return false;
 }
 
+
+// ---------------------------------------------------------------- online: sala e partida
+
+static const char *online_err_text(void)
+{
+    switch (online_err) {
+    case ERRO_SAIU: return "O outro jogador saiu da partida.";
+    case ERRO_TEMPO: return "Sem resposta do outro jogador.";
+    case ERRO_SEM_SALA: return "Sala nao encontrada. Confira o codigo.";
+    case ERRO_CHEIA: return "A sala ja esta cheia.";
+    default: return rede_falha();
+    }
+}
+
+static uint32_t net_resolution(void)
+{
+    return (W << 16) | (H & 0xFFFFu);
+}
+
+static void lobby_init(void)
+{
+    lobby_hero = hero_pick[0];
+    lobby_ready = false;
+    peer_ready = false;
+    peer_hero = -1;
+    lobby_bad = false;
+    peer_res = net_resolution();
+}
+
+static void net_stop(void)
+{
+    net_on = false;
+    rede_entrada_parar();
+    rede_cancelar();
+    map_open = false;
+}
+
+static void net_start(void)
+{
+    net_slot = rede_sou_host() ? 0 : 1;
+    for (int i = 0; i < MAX_PLAYERS; i++)
+        joined[i] = false;
+    joined[0] = true;
+    joined[1] = true;
+    hero_pick[net_slot] = lobby_hero;
+    hero_pick[1 - net_slot] = peer_hero >= 0 ? peer_hero : 0;
+    const uint32_t seed = rede_seed();
+    rng_state = seed ? seed : 2463534242u;
+    reset_game();
+    frames = 0;
+    state = ST_PLAY;
+    net_on = true;
+    net_frame = 0;
+    net_prev[0] = net_prev[1] = 0;
+    net_stall = 0;
+    online_msg = 0;
+    rede_entrada_iniciar();
+    for (int i = 0; i < NET_DELAY; i++)
+        rede_entrada_gerar(0, 0, 0);
+}
+
+// Devolve true quando a partida comecou.
+static bool lobby_update(const Pad *pads)
+{
+    RedeMsg m;
+    while (rede_receber(&m)) {
+        if (m.tipo != MSG_ACAO)
+            continue;
+        peer_ready = m.acao == 1;
+        peer_hero = m.slot % NUM_HEROES;
+        peer_res = m.seed;
+    }
+    if (rede_estado() != R_JOGANDO)
+        return false;
+    if (!lobby_ready) {
+        if (any_pressed(pads, BTN_RIGHT))
+            lobby_hero = (lobby_hero + 1) % NUM_HEROES;
+        if (any_pressed(pads, BTN_LEFT))
+            lobby_hero = (lobby_hero + NUM_HEROES - 1) % NUM_HEROES;
+        if (any_pressed(pads, BTN_DOWN))
+            lobby_hero = (lobby_hero + 6) % NUM_HEROES;
+        if (any_pressed(pads, BTN_UP))
+            lobby_hero = (lobby_hero + NUM_HEROES - 6) % NUM_HEROES;
+        if (any_pressed(pads, BTN_CONFIRM) || any_pressed(pads, BTN_START)) {
+            lobby_ready = true;
+            (void)rede_enviar(MSG_ACAO, 1, lobby_hero, net_resolution());
+        }
+    }
+    if (lobby_ready && peer_ready) {
+        if (peer_res != net_resolution()) {
+            lobby_bad = true;
+            return false;
+        }
+        net_start();
+        return true;
+    }
+    return false;
+}
+
 static void step(const Pad *pads)
 {
     switch (state) {
@@ -2167,7 +2286,7 @@ static void step(const Pad *pads)
                 else if (online_sel == 1) {
                     online_code = rede_codigo_novo();
                     if (rede_sala_criar(online_code)) online_page = 1;
-                    else online_msg = 240;
+                    else { online_err = ERRO_NENHUM; online_msg = 240; }
                 } else { state = ST_MENU; menu_sel = 1; }
             }
         } else if (online_page == 2) {
@@ -2180,11 +2299,19 @@ static void step(const Pad *pads)
                 uint32_t code = 0;
                 for (int i = 0; i < 6; i++) code = code * 10u + (uint32_t)online_digits[i];
                 if (rede_sala_entrar(code)) { online_code = code; online_page = 1; }
-                else online_msg = 240;
+                else { online_err = ERRO_NENHUM; online_msg = 240; }
             }
         } else {
-            if (rede_estado() == R_JOGANDO) online_page = 3;
-            if (rede_estado() == R_ERRO) online_msg = 240;
+            if (online_page == 1 && rede_estado() == R_JOGANDO) {
+                online_page = 3;
+                lobby_init();
+            }
+            if (online_page == 3 && lobby_update(pads))
+                break; // a partida comecou: nada de frames++ aqui
+            if (rede_estado() == R_ERRO) {
+                online_err = rede_erro();
+                online_msg = 240;
+            }
             if (any_pressed(pads, BTN_B)) { rede_cancelar(); online_page = 0; }
         }
         frames++;
@@ -2318,7 +2445,7 @@ static void step(const Pad *pads)
         break;
     case ST_OVER:
     case ST_WIN:
-        if (save_valid)
+        if (save_valid && !net_on)
             save_clear();
         if (any_pressed(pads, BTN_CONFIRM)) {
             reset_game();
@@ -2328,6 +2455,97 @@ static void step(const Pad *pads)
         }
         break;
     }
+}
+
+
+static void net_decode(Pad *p, const RedeEntrada *e, uint32_t *prev)
+{
+    p->connected = true;
+    p->raw = e->botoes;
+    p->lx = (int)e->lx * 256;
+    p->ly = (int)e->ly * 256;
+    uint32_t b = p->raw;
+    if (p->ly > 16000)
+        b |= BTN_UP;
+    if (p->ly < -16000)
+        b |= BTN_DOWN;
+    if (p->lx > 16000)
+        b |= BTN_RIGHT;
+    if (p->lx < -16000)
+        b |= BTN_LEFT;
+    p->buttons = b;
+    p->pressed = b & ~*prev;
+    *prev = b;
+}
+
+// Resumo do estado da partida, para os dois consoles confirmarem que continuam iguais.
+static uint32_t net_hash(void)
+{
+    uint32_t h = 2166136261u;
+#define NET_MIX(v) h = (h ^ (uint32_t)(v)) * 16777619u
+    NET_MIX(frames);
+    NET_MIX(kills);
+    NET_MIX(rng_state);
+    NET_MIX(spawn_timer);
+    for (int i = 0; i < MAX_PLAYERS; i++) {
+        NET_MIX(Pl[i].active);
+        NET_MIX(f2u(Pl[i].x));
+        NET_MIX(f2u(Pl[i].y));
+        NET_MIX(Pl[i].hp);
+        NET_MIX(Pl[i].level);
+        NET_MIX(Pl[i].xp);
+    }
+    for (int i = 0; i < MAX_ENEMIES; i++) {
+        if (!enemies[i].alive)
+            continue;
+        NET_MIX(i);
+        NET_MIX(f2u(enemies[i].x));
+        NET_MIX(f2u(enemies[i].y));
+    }
+#undef NET_MIX
+    return h;
+}
+
+// Um quadro da partida online: gera a entrada local, espera a do outro e so entao roda o jogo.
+static void net_tick(const Pad *pads)
+{
+    rede_atualizar();
+    if (rede_estado() != R_JOGANDO) {
+        online_err = rede_erro();
+        net_stop();
+        state = ST_ONLINE;
+        online_page = 0;
+        online_sel = 0;
+        online_msg = 300;
+        return;
+    }
+    const Pad *lp = &pads[0];
+    for (int i = 0; i < MAX_PLAYERS; i++) {
+        if (pads[i].connected) {
+            lp = &pads[i];
+            break;
+        }
+    }
+    if (rede_entrada_geradas() - net_frame < (uint32_t)NET_DELAY) {
+        const uint32_t raw = lp->connected ? (lp->raw & ~BTN_BACK) & 0xFFFFu : 0u;
+        rede_entrada_gerar((uint16_t)raw, lp->connected ? (lp->lx >> 8) : 0, lp->connected ? (lp->ly >> 8) : 0);
+    }
+    RedeEntrada mine, theirs;
+    if (!rede_entrada_local(net_frame, &mine) || !rede_entrada_par(net_frame, &theirs)) {
+        net_stall++;
+        return;
+    }
+    net_stall = 0;
+    Pad sp[MAX_PLAYERS];
+    memset(sp, 0, sizeof sp);
+    net_decode(&sp[net_slot], &mine, &net_prev[net_slot]);
+    net_decode(&sp[1 - net_slot], &theirs, &net_prev[1 - net_slot]);
+    step(sp);
+    net_frame++;
+    if (net_frame % 120u == 0)
+        rede_entrada_hash(net_frame, net_hash());
+    if (state == ST_MENU || state == ST_TITLE)
+        net_stop(); // saiu pelo menu de pausa ou pela tela de fim de jogo
 }
 
 // ---------------------------------------------------------------- tela
@@ -2924,18 +3142,36 @@ static void render_online(void)
         snprintf(buf, sizeof buf, "CODIGO DA SALA: %06u", (unsigned)online_code);
         tx_center(230, 4, 0xFFFFE98Au, buf);
         if (online_page == 3) {
-            tx_center(340, 3, 0xFF7FF0FFu, "CONECTADO A SALA!");
-            tx_center(410, 2, 0xFFFFFFFFu, "Conexao de rede estabelecida.");
-            tx_center(470, 2, 0xFFE0C0C0u, "B: sair da sala");
+            const int other = rede_sou_host() ? 2 : 1;
+            tx_center(300, 3, 0xFF7FF0FFu, "CONECTADO! ESCOLHA SEU PERSONAGEM");
+            const float size = 150.0f * sy;
+            spr_portrait((float)W / 2.0f - size / 2.0f, 345.0f * sy, lobby_hero, size, 0xFFFFFFFFu);
+            if (lobby_ready)
+                snprintf(buf, sizeof buf, "%s", HERO_NAME[lobby_hero]);
+            else
+                snprintf(buf, sizeof buf, "<  %s  >", HERO_NAME[lobby_hero]);
+            tx_center(505, 3, 0xFFFFE98Au, buf);
+            if (lobby_ready)
+                tx_center(550, 2, 0xFF7FF0FFu, "VOCE ESTA PRONTO");
+            else
+                tx_center(550, 2, 0xFFFFFFFFu, "ESQUERDA/DIREITA: trocar   A: PRONTO");
+            if (peer_ready && peer_hero >= 0)
+                snprintf(buf, sizeof buf, "J%d: PRONTO (%s)", other, HERO_NAME[peer_hero]);
+            else
+                snprintf(buf, sizeof buf, "J%d: escolhendo...", other);
+            tx_center(590, 2, peer_ready ? 0xFF7FF0FFu : 0xFFE0C0C0u, buf);
+            if (lobby_bad)
+                tx_center(625, 2, 0xFFFF7777u, "RESOLUCOES DIFERENTES: nao da para jogar junto.");
+            tx_center(680, 2, 0xFFE0C0C0u, "B: sair da sala");
         } else {
             tx_center(340, 3, 0xFFFFFFFFu, "CONECTANDO...");
             tx_center(410, 2, 0xFFE0C0C0u, "Aguarde o outro jogador entrar.");
             tx_center(470, 2, 0xFFE0C0C0u, "B: cancelar");
         }
-        if (online_msg > 0 || rede_estado() == R_ERRO) {
-            snprintf(buf, sizeof buf, "%s", rede_falha());
-            tx_center(550, 2, 0xFFFF7777u, buf);
-        }
+    }
+    if (online_msg > 0 || rede_estado() == R_ERRO) {
+        snprintf(buf, sizeof buf, "%s", online_err_text());
+        tx_center(online_page == 3 ? 150 : 645, 2, 0xFFFF7777u, buf);
     }
 }
 
@@ -3013,6 +3249,14 @@ static void render(void)
         }
         tx_center(540, 3, 0xFF7FF0FF, "A: jogar de novo   START: menu");
     }
+    if (net_on) {
+        snprintf(buf, sizeof buf, "ONLINE - VOCE E O J%d", net_slot + 1);
+        tx(12, (int)H - 22, 1, 0xFF9FE8FFu, buf);
+        if (net_stall > 20)
+            tx_center(90, 3, 0xFFFFE070u, "AGUARDANDO O OUTRO JOGADOR...");
+        if (rede_entrada_desync())
+            tx_center(130, 2, 0xFFFF6060u, "ATENCAO: AS DUAS PARTIDAS FICARAM DIFERENTES");
+    }
 }
 
 // ---------------------------------------------------------------- loop principal
@@ -3079,7 +3323,10 @@ static void run(void)
             break;
         }
 
-        step(pads);
+        if (net_on)
+            net_tick(pads);
+        else
+            step(pads);
         if (want_quit)
             break;
 

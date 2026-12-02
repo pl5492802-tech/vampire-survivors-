@@ -54,7 +54,10 @@ ONLINE (internet):
 - Ao criar, compartilhe o codigo exibido com o outro jogador.
 - Para entrar, selecione os seis digitos com esquerda/direita e altere com cima/baixo; A conecta.
 - Transporte MQTT: broker.hivemq.com:1883. Nao exige IP ou porta manual.
-- Esta integracao conecta os consoles na sala. A sincronizacao de todas as acoes durante a partida ainda precisa ser ligada ao loop de jogo; multiplayer completo ainda nao foi validado.
+- Depois de conectar, cada jogador escolhe o heroi (esquerda/direita) e aperta A para ficar PRONTO. Quando os dois estao prontos a partida comeca nos dois consoles. Quem criou a sala e o J1; quem entrou e o J2.
+- Como funciona: os dois consoles rodam o mesmo jogo (mesma semente) e trocam so as entradas dos controles, quadro a quadro (lockstep, com atraso de 10 quadros). Se a internet atrasar, o jogo espera e mostra AGUARDANDO O OUTRO JOGADOR. A cada 2 segundos os consoles conferem se o estado e igual; se divergirem aparece um aviso na tela.
+- Na partida online o save da campanha nao e usado nem apagado. START pausa para os dois.
+- O transporte (perda de pacotes) foi testado no PC; o jogo online completo ainda nao foi testado em dois consoles reais.
 
 Mantichana: 8 quadros de 80x80 da imagem mantichana.png (prep_mantichana.py, y=1344). O atlas passa a 1024x1424; rode prep_mantichana.py depois de prep_mumia.py. A Mantichana entra como uma terceira aparencia do inimigo grande (tipo 4), junto com Lobisomem e Golem de lama.
 
@@ -168,3 +171,5 @@ CORRECAO: MANTICHANA INVISIVEL (ORDEM DE BYTES DO sprites.raw)
 - Ainda nao foi compilado nem testado em hardware Xbox 360.
 
 CORRECAO v9 (cores cinza/azul e personagens bugados): sprites.raw e mapa.raw estavam gravados em little-endian (bytes B,G,R,A), mas o Xbox 360 le em big-endian (como o title.raw). Os dois arquivos foram convertidos para big-endian (bytes A,R,G,B) e todos os prep_*.py agora leem/gravam '>u4'. Use sempre '>u4' em qualquer script novo.
+
+CORRECAO v10 (online): ao digitar o codigo, a tela ficava em CONECTADO A SALA sem nunca iniciar. Agora ha escolha de heroi + PRONTO e a partida comeca sincronizada (rede.c ganhou o pacote de entradas em tempo real; main.c ganhou o lobby e o laco online).
