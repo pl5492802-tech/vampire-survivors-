@@ -379,7 +379,7 @@ static void draw_dim(uint32_t alpha_argb)
 }
 
 // ---------------------------------------------------------------- sprites
-// Atlas de 1024x2224 (game:/sprites.raw, pixels 0xAARRGGBB gravados em little-endian, ou seja, bytes B,G,R,A): 12 herois x 6 quadros de 80x80 (12 por linha, de y=0)
+// Atlas de 1024x2224 (game:/sprites.raw, pixels 0xAARRGGBB gravados em big-endian, ou seja, bytes A,R,G,B (como o Xbox 360 le)): 12 herois x 6 quadros de 80x80 (12 por linha, de y=0)
 // e, a partir de y=512, 12 retratos de 128x128 (8 por linha). Sem o arquivo, os herois voltam a ser glifos.
 
 enum {

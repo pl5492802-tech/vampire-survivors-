@@ -15,10 +15,10 @@ def halves(path):
 
 srcs = [Image.open('gema_verde.png').convert('RGBA')] + halves('gemas_vermelha_azul.png')[::-1] + halves('frango_moeda.png')
 # ordem: verde, azul (direita), vermelha (esquerda), frango, moeda
-raw = np.fromfile(RAW, dtype='<u4')
+raw = np.fromfile(RAW, dtype='>u4')
 if raw.size == AW * NEW_H: raw = raw[:AW * OLD_H]
 if raw.size != AW * OLD_H: raise ValueError(f'Atlas inesperado: {raw.size}; esperado {AW*OLD_H}')
-full = np.zeros((NEW_H, AW), dtype='<u4'); full[:OLD_H] = raw.reshape(OLD_H, AW)
+full = np.zeros((NEW_H, AW), dtype='>u4'); full[:OLD_H] = raw.reshape(OLD_H, AW)
 atlas = np.empty((NEW_H, AW, 4), np.uint8)
 atlas[:,:,3] = (full >> 24) & 255; atlas[:,:,0] = (full >> 16) & 255
 atlas[:,:,1] = (full >> 8) & 255;  atlas[:,:,2] = full & 255
@@ -33,7 +33,7 @@ for k, im in enumerate(srcs):
     idx = ndimage.distance_transform_edt(~op, return_distances=False, return_indices=True)
     arr[:,:,:3] = arr[idx[0], idx[1], :3]
     atlas[OY:OY + CELL, k * CELL:(k + 1) * CELL] = arr
-argb = (atlas[:,:,3].astype('<u4')<<24)|(atlas[:,:,0].astype('<u4')<<16)|(atlas[:,:,1].astype('<u4')<<8)|atlas[:,:,2].astype('<u4')
-argb.astype('<u4').tofile(RAW)
+argb = (atlas[:,:,3].astype('>u4')<<24)|(atlas[:,:,0].astype('>u4')<<16)|(atlas[:,:,1].astype('>u4')<<8)|atlas[:,:,2].astype('>u4')
+argb.astype('>u4').tofile(RAW)
 Image.fromarray(atlas).save('atlas_preview.png')
 print('ok: 5 itens inseridos em y=1744; atlas 1024x1808')

@@ -22,17 +22,17 @@ fill(1320, 520, 1470, 580, panel)        # numero de abates
 im = Image.fromarray(a, 'RGBA')
 left = im.crop((143, 292, 1190, 625)).resize((398, 127), Image.Resampling.LANCZOS)
 right = im.crop((1190, 318, 1526, 602)).resize((128, 108), Image.Resampling.LANCZOS)
-raw = np.fromfile(RAW, dtype='<u4')
+raw = np.fromfile(RAW, dtype='>u4')
 if raw.size == AW * NEW_H: raw = raw[:AW * OLD_H]
 if raw.size != AW * OLD_H: raise ValueError(f'Atlas inesperado: {raw.size}; esperado {AW*OLD_H}')
-full = np.zeros((NEW_H, AW), dtype='<u4'); full[:OLD_H] = raw.reshape(OLD_H, AW)
+full = np.zeros((NEW_H, AW), dtype='>u4'); full[:OLD_H] = raw.reshape(OLD_H, AW)
 atlas = np.empty((NEW_H, AW, 4), np.uint8)
 atlas[:,:,3] = (full >> 24) & 255; atlas[:,:,0] = (full >> 16) & 255
 atlas[:,:,1] = (full >> 8) & 255;  atlas[:,:,2] = full & 255
 for img, x in ((left, 0), (right, 400)):
     arr = np.array(img); arr[:,:,3] = np.where(arr[:,:,3] > 100, 255, 0)
     atlas[OY:OY + arr.shape[0], x:x + arr.shape[1]] = arr
-argb = (atlas[:,:,3].astype('<u4')<<24)|(atlas[:,:,0].astype('<u4')<<16)|(atlas[:,:,1].astype('<u4')<<8)|atlas[:,:,2].astype('<u4')
-argb.astype('<u4').tofile(RAW)
+argb = (atlas[:,:,3].astype('>u4')<<24)|(atlas[:,:,0].astype('>u4')<<16)|(atlas[:,:,1].astype('>u4')<<8)|atlas[:,:,2].astype('>u4')
+argb.astype('>u4').tofile(RAW)
 Image.fromarray(atlas).save('atlas_preview.png')
 print('ok: moldura do inventario em y=1808; atlas 1024x1936')

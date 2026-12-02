@@ -166,3 +166,5 @@ CORRECAO: MANTICHANA INVISIVEL (ORDEM DE BYTES DO sprites.raw)
 - Causa: os scripts prep_*.py gravavam os pixels com a ordem de bytes do computador (little-endian) mas liam como big-endian, entao cada execucao invertia o arquivo inteiro.
 - Agora todo o sprites.raw usa a mesma ordem: cada pixel 0xAARRGGBB gravado em little-endian (bytes B,G,R,A). Os scripts prep_mantichana, prep_venus, prep_reaper, prep_icones, prep_gemas, prep_hud e prep_biblia leem e gravam '<u4', entao rodar de novo nao inverte mais o atlas. Os scripts antigos (morcego, esqueleto, fantasma, vampiro, lobisomem, zumbi, lama, mumia) ainda usam '>u4': nao rode esses em cima do atlas atual sem conferir.
 - Ainda nao foi compilado nem testado em hardware Xbox 360.
+
+CORRECAO v9 (cores cinza/azul e personagens bugados): sprites.raw e mapa.raw estavam gravados em little-endian (bytes B,G,R,A), mas o Xbox 360 le em big-endian (como o title.raw). Os dois arquivos foram convertidos para big-endian (bytes A,R,G,B) e todos os prep_*.py agora leem/gravam '>u4'. Use sempre '>u4' em qualquer script novo.
